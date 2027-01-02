@@ -267,12 +267,24 @@ pub(crate) async fn import_backup_stream<R: tokio::io::AsyncRead + Unpin>(
         "Cannot import backup, IO is running"
     );
 
-    use tokio::io::AsyncBufReadExt as _;
+    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};
     let mut reader = tokio::io::BufReader::new(backup_file);
-    let is_encrypted = {
+    // `fill_buf()` may return fewer than the 16 magic bytes on a network
+    // stream, so collect the prefix across reads before deciding the type.
+    let mut prefix = Vec::with_capacity(ENCRYPTED_BACKUP_MAGIC.len());
+    while prefix.len() < ENCRYPTED_BACKUP_MAGIC.len() {
         let head = reader.fill_buf().await?;
-        head.starts_with(ENCRYPTED_BACKUP_MAGIC.as_slice())
-    };
+        if head.is_empty() {
+            break;
+        }
+        let want = ENCRYPTED_BACKUP_MAGIC.len().saturating_sub(prefix.len());
+        let take = head.len().min(want);
+        prefix.extend_from_slice(head.get(..take).unwrap_or(&[]));
+        reader.consume(take);
+    }
+    let is_encrypted = prefix.as_slice() == ENCRYPTED_BACKUP_MAGIC.as_slice();
+    // Put the consumed prefix back in front of the remaining stream.
+    let reader = std::io::Cursor::new(prefix).chain(reader);
     let backup_file = if is_encrypted {
         EncryptedOrPlainReader::Decrypted(Box::new(
             EncryptedBackupStreamReader::new(reader, passphrase.clone())
@@ -1029,7 +1041,7 @@ async fn export_encrypted_backup(context: &Context, dir: &Path, passphrase: Stri
             .context("encrypted backup KDF task failed")??;
     let cipher = Aes256Gcm::new_from_slice(key.as_slice())
         .map_err(|_| anyhow::anyhow!("invalid encrypted backup key"))?;
-    key.fill(0);
+    zeroize::Zeroize::zeroize(&mut key);
 
     info!(
         context,
@@ -1121,7 +1133,7 @@ impl<R: AsyncRead + Unpin> EncryptedBackupStreamReader<R> {
                 .context("encrypted backup KDF task failed")??;
         let cipher = aes_gcm::Aes256Gcm::new_from_slice(key.as_slice())
             .map_err(|_| anyhow::anyhow!("invalid encrypted backup key"))?;
-        key.fill(0);
+        zeroize::Zeroize::zeroize(&mut key);
 
         let mut this = Self {
             inner: reader,
@@ -1339,8 +1351,8 @@ impl<R: AsyncRead + Unpin> AsyncRead for EncryptedBackupStreamReader<R> {
 }
 
 enum EncryptedOrPlainReader<R> {
-    Plain(tokio::io::BufReader<R>),
-    Decrypted(Box<EncryptedBackupStreamReader<tokio::io::BufReader<R>>>),
+    Plain(R),
+    Decrypted(Box<EncryptedBackupStreamReader<R>>),
 }
 
 impl<R: AsyncRead + Unpin> AsyncRead for EncryptedOrPlainReader<R> {
@@ -2203,6 +2215,125 @@ mod tests {
             target.sql.get_raw_config("pre_import_marker").await?,
             Some("before".to_string())
         );
+        Ok(())
+    }
+
+    /// `AsyncRead` wrapper that yields at most 1-3 bytes per `poll_read`,
+    /// like a network stream delivering short reads.
+    struct ShortReadReader<R> {
+        inner: R,
+        calls: usize,
+    }
+
+    impl<R: AsyncRead + Unpin> AsyncRead for ShortReadReader<R> {
+        fn poll_read(
+            mut self: Pin<&mut Self>,
+            cx: &mut std::task::Context<'_>,
+            buf: &mut ReadBuf<'_>,
+        ) -> std::task::Poll<std::io::Result<()>> {
+            let limit = 1usize.saturating_add(self.calls % 3);
+            self.calls = self.calls.saturating_add(1);
+            let limit = limit.min(buf.remaining());
+            if limit == 0 {
+                return std::task::Poll::Ready(Ok(()));
+            }
+            let mut tmp = [0u8; 3];
+            let mut small = ReadBuf::new(tmp.get_mut(..limit).unwrap_or(&mut []));
+            match Pin::new(&mut self.inner).poll_read(cx, &mut small) {
+                std::task::Poll::Ready(Ok(())) => {
+                    buf.put_slice(small.filled());
+                    std::task::Poll::Ready(Ok(()))
+                }
+                other => other,
+            }
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_encrypted_backup_detected_with_short_reads() -> Result<()> {
+        let mut tcm = TestContextManager::new();
+        let alice = tcm.alice().await;
+        let bob = tcm.bob().await;
+        let chat_id = alice.create_chat_id(&bob).await;
+        crate::chat::send_text_msg(&alice, chat_id, "short read marker".to_string()).await?;
+
+        let enc_dir = tempfile::tempdir()?;
+        imex(
+            &alice,
+            ImexMode::ExportEncryptedBackup,
+            enc_dir.path(),
+            Some("short-read-pass".into()),
+        )
+        .await?;
+        let enc_backup = has_backup(&alice, enc_dir.path()).await?;
+        let enc_size = tokio::fs::metadata(&enc_backup).await?.len();
+
+        // Encrypted backup delivered 1-3 bytes per read is still detected and restored.
+        let target = tcm.unconfigured().await;
+        let file = File::open(&enc_backup).await?;
+        import_backup_stream(
+            &target,
+            ShortReadReader {
+                inner: file,
+                calls: 0,
+            },
+            enc_size,
+            "short-read-pass".to_string(),
+        )
+        .await?;
+        assert!(target.is_configured().await?);
+        let found: Option<i64> = target
+            .sql
+            .query_row_optional(
+                "SELECT id FROM msgs WHERE txt = ?",
+                ("short read marker",),
+                |row| row.get(0),
+            )
+            .await?;
+        assert!(found.is_some(), "restored message missing");
+
+        // Standard plaintext TAR delivered 1-3 bytes per read still restores.
+        let std_dir = tempfile::tempdir()?;
+        imex(
+            &alice,
+            ImexMode::ExportBackup,
+            std_dir.path(),
+            Some("tar-pass".into()),
+        )
+        .await?;
+        let std_backup = has_backup(&alice, std_dir.path()).await?;
+        let std_size = tokio::fs::metadata(&std_backup).await?.len();
+        let std_target = tcm.unconfigured().await;
+        let file = File::open(&std_backup).await?;
+        import_backup_stream(
+            &std_target,
+            ShortReadReader {
+                inner: file,
+                calls: 0,
+            },
+            std_size,
+            "tar-pass".to_string(),
+        )
+        .await?;
+        assert!(std_target.is_configured().await?);
+
+        // Inputs shorter than the magic (including empty) are not misdetected
+        // and fail cleanly instead of hanging or panicking.
+        for tiny in [&b""[..], &b"VELTA"[..], &ENCRYPTED_BACKUP_MAGIC[..8]] {
+            let tiny_target = tcm.unconfigured().await;
+            let res = import_backup_stream(
+                &tiny_target,
+                ShortReadReader {
+                    inner: tiny,
+                    calls: 0,
+                },
+                tiny.len() as u64,
+                "short-read-pass".to_string(),
+            )
+            .await;
+            assert!(res.is_err());
+            assert!(!tiny_target.is_configured().await?);
+        }
         Ok(())
     }
 }

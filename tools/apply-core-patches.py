@@ -2228,7 +2228,7 @@ mod velta_in_memory_key_tests {
     dict(
         id="#22 attachment encryption (core/Cargo.lock, hunk 1)",
         file='core/Cargo.lock',
-        applied=' "toml",\n "url",\n "uuid",\n "velta-attachment",\n "walkdir",\n "webpki-roots 1.0.12",\n]\n',
+        applied=' "toml",\n "url",\n "uuid",\n "velta-attachment",\n "walkdir",\n "webpki-roots 1.0.12",\n',
         anchor=' "toml",\n "url",\n "uuid",\n "walkdir",\n "webpki-roots 1.0.12",\n]\n',
         where="replace",
         text=' "toml",\n "url",\n "uuid",\n "velta-attachment",\n "walkdir",\n "webpki-roots 1.0.12",\n]\n',
@@ -20401,7 +20401,7 @@ mod velta_io_apply_tests {
     dict(
         id='#1179 backup encryption hunk imex.rs #4',
         file='core/src/imex.rs',
-        applied='    let is_encrypted = {\n',
+        applied='    let mut reader = tokio::io::BufReader::new(backup_file);\n',
         anchor=r"""        "Cannot import backup, IO is running"
     );
 
@@ -24841,6 +24841,80 @@ async fn test_velta_fetch_batch_flushes_non_fresh_msgs_changed() {
 """,
     ),
 
+
+    # ---- Velta #1180: encrypted backup detection across short reads + key zeroize ----
+    dict(
+        id='#1180 encrypted backup short-read detection (core/src/imex.rs, hunk 1)',
+        file='core/src/imex.rs',
+        applied='    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};\n',
+        anchor='    use tokio::io::AsyncBufReadExt as _;\n',
+        where='replace',
+        text='    use tokio::io::{AsyncBufReadExt as _, AsyncReadExt as _};\n',
+    ),
+    dict(
+        id='#1180 encrypted backup short-read detection (core/src/imex.rs, hunk 2)',
+        file='core/src/imex.rs',
+        applied='    // `fill_buf()` may return fewer than the 16 magic bytes on a network\n',
+        anchor='    let is_encrypted = {\n',
+        where='replace',
+        text='    // `fill_buf()` may return fewer than the 16 magic bytes on a network\n    // stream, so collect the prefix across reads before deciding the type.\n    let mut prefix = Vec::with_capacity(ENCRYPTED_BACKUP_MAGIC.len());\n    while prefix.len() < ENCRYPTED_BACKUP_MAGIC.len() {\n',
+    ),
+    dict(
+        id='#1180 encrypted backup short-read detection (core/src/imex.rs, hunk 3)',
+        file='core/src/imex.rs',
+        applied='        if head.is_empty() {\n',
+        anchor='        head.starts_with(ENCRYPTED_BACKUP_MAGIC.as_slice())\n    };\n',
+        where='replace',
+        text='        if head.is_empty() {\n            break;\n        }\n        let want = ENCRYPTED_BACKUP_MAGIC.len().saturating_sub(prefix.len());\n        let take = head.len().min(want);\n        prefix.extend_from_slice(head.get(..take).unwrap_or(&[]));\n        reader.consume(take);\n    }\n    let is_encrypted = prefix.as_slice() == ENCRYPTED_BACKUP_MAGIC.as_slice();\n    // Put the consumed prefix back in front of the remaining stream.\n    let reader = std::io::Cursor::new(prefix).chain(reader);\n',
+    ),
+    dict(
+        id='#1180 encrypted backup short-read detection (core/src/imex.rs, hunk 4)',
+        file='core/src/imex.rs',
+        applied='    zeroize::Zeroize::zeroize(&mut key);\n',
+        anchor='        .map_err(|_| anyhow::anyhow!("invalid encrypted backup key"))?;\n    key.fill(0);\n\n',
+        where='replace',
+        text='        .map_err(|_| anyhow::anyhow!("invalid encrypted backup key"))?;\n    zeroize::Zeroize::zeroize(&mut key);\n\n',
+    ),
+    dict(
+        id='#1180 encrypted backup short-read detection (core/src/imex.rs, hunk 5)',
+        file='core/src/imex.rs',
+        applied='        zeroize::Zeroize::zeroize(&mut key);\n',
+        anchor='        key.fill(0);\n',
+        where='replace',
+        text='        zeroize::Zeroize::zeroize(&mut key);\n',
+    ),
+    dict(
+        id='#1180 encrypted backup short-read detection (core/src/imex.rs, hunk 6)',
+        file='core/src/imex.rs',
+        applied='    Plain(R),\n',
+        anchor='    Plain(tokio::io::BufReader<R>),\n    Decrypted(Box<EncryptedBackupStreamReader<tokio::io::BufReader<R>>>),\n',
+        where='replace',
+        text='    Plain(R),\n    Decrypted(Box<EncryptedBackupStreamReader<R>>),\n',
+    ),
+    dict(
+        id='#1180 encrypted backup short-read detection (core/src/imex.rs, hunk 7)',
+        file='core/src/imex.rs',
+        applied='    /// `AsyncRead` wrapper that yields at most 1-3 bytes per `poll_read`,\n',
+        anchor='        Ok(())\n    }\n}\n',
+        where='replace',
+        text='        Ok(())\n    }\n\n    /// `AsyncRead` wrapper that yields at most 1-3 bytes per `poll_read`,\n    /// like a network stream delivering short reads.\n    struct ShortReadReader<R> {\n        inner: R,\n        calls: usize,\n    }\n\n    impl<R: AsyncRead + Unpin> AsyncRead for ShortReadReader<R> {\n        fn poll_read(\n            mut self: Pin<&mut Self>,\n            cx: &mut std::task::Context<\'_>,\n            buf: &mut ReadBuf<\'_>,\n        ) -> std::task::Poll<std::io::Result<()>> {\n            let limit = 1usize.saturating_add(self.calls % 3);\n            self.calls = self.calls.saturating_add(1);\n            let limit = limit.min(buf.remaining());\n            if limit == 0 {\n                return std::task::Poll::Ready(Ok(()));\n            }\n            let mut tmp = [0u8; 3];\n            let mut small = ReadBuf::new(tmp.get_mut(..limit).unwrap_or(&mut []));\n            match Pin::new(&mut self.inner).poll_read(cx, &mut small) {\n                std::task::Poll::Ready(Ok(())) => {\n                    buf.put_slice(small.filled());\n                    std::task::Poll::Ready(Ok(()))\n                }\n                other => other,\n            }\n        }\n    }\n\n    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]\n    async fn test_encrypted_backup_detected_with_short_reads() -> Result<()> {\n        let mut tcm = TestContextManager::new();\n        let alice = tcm.alice().await;\n        let bob = tcm.bob().await;\n        let chat_id = alice.create_chat_id(&bob).await;\n        crate::chat::send_text_msg(&alice, chat_id, "short read marker".to_string()).await?;\n\n        let enc_dir = tempfile::tempdir()?;\n        imex(\n            &alice,\n            ImexMode::ExportEncryptedBackup,\n            enc_dir.path(),\n            Some("short-read-pass".into()),\n        )\n        .await?;\n        let enc_backup = has_backup(&alice, enc_dir.path()).await?;\n        let enc_size = tokio::fs::metadata(&enc_backup).await?.len();\n\n        // Encrypted backup delivered 1-3 bytes per read is still detected and restored.\n        let target = tcm.unconfigured().await;\n        let file = File::open(&enc_backup).await?;\n        import_backup_stream(\n            &target,\n            ShortReadReader {\n                inner: file,\n                calls: 0,\n            },\n            enc_size,\n            "short-read-pass".to_string(),\n        )\n        .await?;\n        assert!(target.is_configured().await?);\n        let found: Option<i64> = target\n            .sql\n            .query_row_optional(\n                "SELECT id FROM msgs WHERE txt = ?",\n                ("short read marker",),\n                |row| row.get(0),\n            )\n            .await?;\n        assert!(found.is_some(), "restored message missing");\n\n        // Standard plaintext TAR delivered 1-3 bytes per read still restores.\n        let std_dir = tempfile::tempdir()?;\n        imex(\n            &alice,\n            ImexMode::ExportBackup,\n            std_dir.path(),\n            Some("tar-pass".into()),\n        )\n        .await?;\n        let std_backup = has_backup(&alice, std_dir.path()).await?;\n        let std_size = tokio::fs::metadata(&std_backup).await?.len();\n        let std_target = tcm.unconfigured().await;\n        let file = File::open(&std_backup).await?;\n        import_backup_stream(\n            &std_target,\n            ShortReadReader {\n                inner: file,\n                calls: 0,\n            },\n            std_size,\n            "tar-pass".to_string(),\n        )\n        .await?;\n        assert!(std_target.is_configured().await?);\n\n        // Inputs shorter than the magic (including empty) are not misdetected\n        // and fail cleanly instead of hanging or panicking.\n        for tiny in [&b""[..], &b"VELTA"[..], &ENCRYPTED_BACKUP_MAGIC[..8]] {\n            let tiny_target = tcm.unconfigured().await;\n            let res = import_backup_stream(\n                &tiny_target,\n                ShortReadReader {\n                    inner: tiny,\n                    calls: 0,\n                },\n                tiny.len() as u64,\n                "short-read-pass".to_string(),\n            )\n            .await;\n            assert!(res.is_err());\n            assert!(!tiny_target.is_configured().await?);\n        }\n        Ok(())\n    }\n}\n',
+    ),
+    dict(
+        id='#1180 encrypted backup short-read detection (core/Cargo.toml, hunk 1)',
+        file='core/Cargo.toml',
+        applied='zeroize = "1"\n',
+        anchor='webpki-roots = "1.0.10"\n\n',
+        where='replace',
+        text='webpki-roots = "1.0.10"\nzeroize = "1"\n\n',
+    ),
+    dict(
+        id='#1180 encrypted backup short-read detection (core/Cargo.lock, hunk 1)',
+        file='core/Cargo.lock',
+        applied=' "webpki-roots 1.0.12",\n "zeroize",\n',
+        anchor=' "walkdir",\n "webpki-roots 1.0.12",\n]\n\n',
+        where='replace',
+        text=' "walkdir",\n "webpki-roots 1.0.12",\n "zeroize",\n]\n\n',
+    ),
 ]
 
 
