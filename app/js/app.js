@@ -4197,7 +4197,17 @@ async function showChatInfo(chat) {
       <div class="modal-list" data-common-list style="max-height:180px;overflow:auto"></div>
     </details>` : ""}`;
   // Name sits below the avatar now, so the head bar carries only the close.
-  const modal = showModal({ title: "", body });
+  let chatInfoClosed = false;
+  let disposeChatMediaView = null;
+  const modal = showModal({
+    title: "",
+    body,
+    onClose: () => {
+      chatInfoClosed = true;
+      try { disposeChatMediaView?.(); } catch {}
+      disposeChatMediaView = null;
+    },
+  });
   // #470 Velta Dash row: On / Not yet / Off; tap for the explainer.
   const dashRow = body.querySelector("[data-dash]");
   if (dashRow) {
@@ -4251,10 +4261,10 @@ async function showChatInfo(chat) {
   if (!mediaChatId && chat.contactId && core.getChatIdByContactId) {
     try { mediaChatId = await core.getChatIdByContactId(chat.contactId) || null; } catch { mediaChatId = null; }
   }
-  if (body.querySelector("[data-media]") && mediaChatId) {
-    mountChatMedia(body, {
+  if (!chatInfoClosed && body.querySelector("[data-media]") && mediaChatId) {
+    const mediaView = mountChatMedia(body, {
       core, chatId: mediaChatId, fileUrl, chat,
-      isCurrent: () => accountIsCurrent(epoch) && body.isConnected,
+      isCurrent: () => !chatInfoClosed && accountIsCurrent(epoch) && body.isConnected,
       appInfo: (id) => prefetchInfo(id),
       appIconUrl: (id, icon) => appIconUrl(id, icon),
       onOpen: (kind, m) => openChatMediaItem(kind, m),
@@ -4264,6 +4274,8 @@ async function showChatInfo(chat) {
         catch (err) { if (!/cancel/i.test(String(err?.message || err))) toast(t("Couldn't save: ") + (err?.message || err), 3000, { danger: true }); }
       },
     });
+    if (chatInfoClosed) mediaView.dispose?.();
+    else disposeChatMediaView = () => mediaView.dispose?.();
   }
 
   // Disappearing messages row: hydrate the current timer, open the editor.

@@ -46,6 +46,8 @@ export function mediaRowHeight(section) { return section?.rowH || MEDIA_ROW_H; }
 export const MEDIA_GRID_COLS = 4;
 export const MEDIA_BATCH = 50;
 export const MEDIA_CACHE_MAX = 400; // mapped messages kept per sheet (LRU)
+export const MEDIA_LOAD_CONCURRENCY = 4; // message batches in flight per search section
+export const APP_INFO_CONCURRENCY = 4; // get_webxdc_info calls in flight per apps section
 
 // Newest first. Missing API (PWA build without the gallery call) → null, so
 // the caller hides the sections instead of showing wrong zeros.
@@ -114,16 +116,33 @@ export function mediaTileHtml(section, m, { fileUrl = (p) => p } = {}) {
   return `<img class="media-tile-inner" src="${escapeAttr(fileUrl(m.filePath, { thumb: true }))}" alt="${label}" loading="lazy" decoding="async">`;
 }
 
+// Bounded async pool over items: at most `limit` fn calls in flight; stops
+// pulling new items as soon as shouldContinue() turns false (in-flight settle).
+export async function mapLimit(items, limit, fn, shouldContinue = () => true) {
+  const list = Array.isArray(items) ? items : [];
+  if (!list.length) return;
+  const width = Math.max(1, Math.min(Number(limit) || 1, list.length));
+  let next = 0;
+  const worker = async () => {
+    while (shouldContinue() && next < list.length) {
+      const i = next++;
+      await fn(list[i], i);
+    }
+  };
+  await Promise.all(Array.from({ length: width }, () => worker()));
+}
+
 // Fetch mapped messages for ids, in batches, through a shared LRU.
-export async function loadMessages(core, ids, cache, onLoaded = null) {
+export async function loadMessages(core, ids, cache, onLoaded = null, { concurrency = 1, shouldContinue = () => true } = {}) {
   const missing = ids.filter((id) => !cache.has(id));
-  for (let i = 0; i < missing.length; i += MEDIA_BATCH) {
-    const chunk = missing.slice(i, i + MEDIA_BATCH);
+  const chunks = [];
+  for (let i = 0; i < missing.length; i += MEDIA_BATCH) chunks.push(missing.slice(i, i + MEDIA_BATCH));
+  await mapLimit(chunks, concurrency, async (chunk) => {
     const got = await core.getMessagesByIds(chunk);
     for (const m of got || []) {
       if (m && m.id != null) { cache.set(m.id, m); onLoaded?.(m); }
     }
-  }
+  }, shouldContinue);
   return ids.map((id) => cache.get(id)).filter(Boolean);
 }
 
@@ -142,13 +161,14 @@ export function mountChatMedia(root, opts) {
   const { core, chatId, isCurrent = () => true } = opts;
   const cache = new LruCache({ maxItems: MEDIA_CACHE_MAX, maxBytes: Infinity, sizeOf: () => 0 });
   const sections = new Map();
+  let disposed = false;
   const ready = Promise.all(MEDIA_SECTIONS.map(async (section) => {
     const el = root.querySelector(`[data-media="${section.key}"]`);
     if (!el) return;
     if (!chatId) return; // no chat scope → stay hidden (the core reads a null chatId as "all chats", #159)
     let ids;
     try { ids = await queryChatMedia(core, chatId, section); } catch { ids = null; }
-    if (!isCurrent() || ids == null) return; // unsupported → stays hidden
+    if (disposed || !isCurrent() || ids == null) return; // unsupported → stays hidden
     el.hidden = false;
     const count = el.querySelector("[data-media-count]");
     count.textContent = ids.length.toLocaleString();
@@ -156,18 +176,33 @@ export function mountChatMedia(root, opts) {
     sections.set(section.key, ctl);
     if (!ids.length) { el.querySelector("summary")?.setAttribute("aria-disabled", "true"); }
     ctl.open = async () => {
-      if (!ids.length) return null;
-      if (ctl.mounted) { await ctl.mounted.ready; return ctl.mounted; }
-      ctl.loads++;
-      const body = el.querySelector("[data-media-body]");
-      ctl.mounted = mountSection(body, section, ids, cache, opts);
-      await ctl.mounted.ready;
-      return ctl.mounted;
+      if (disposed || !ids.length) return null;
+      if (!ctl.mounted) {
+        ctl.loads++;
+        const body = el.querySelector("[data-media-body]");
+        ctl.mounted = mountSection(body, section, ids, cache, opts);
+      }
+      const m = ctl.mounted;
+      await m.ready;
+      return disposed || m.disposed ? null : m;
     };
-    el.addEventListener("toggle", () => { if (el.open) ctl.open(); });
-    if (el.open) ctl.open();
+    el.addEventListener("toggle", () => { if (el.open && !disposed) ctl.open(); });
+    if (el.open && !disposed) ctl.open();
   }));
-  return { sections, ready, cache };
+  return {
+    sections,
+    ready,
+    cache,
+    dispose() {
+      if (disposed) return;
+      disposed = true;
+      for (const ctl of sections.values()) {
+        try { ctl.mounted?.dispose?.(); } catch {}
+        ctl.mounted = null;
+      }
+      cache.clear();
+    },
+  };
 }
 
 function mountSection(host, section, ids, cache, opts) {
@@ -259,7 +294,10 @@ function mountSection(host, section, ids, cache, opts) {
   };
 
   let pending = null;
+  let resizeObs = null;
+  let disposed = false;
   const render = () => {
+    if (disposed) return null;
     const n = state.shown.length;
     const h = rowH();
     // Width changed (first layout after <details> opened, rotation, resize):
@@ -288,31 +326,38 @@ function mountSection(host, section, ids, cache, opts) {
       spacer.appendChild(node);
       state.rendered.set(i, node);
     }
-    if (need.length && !pending) {
+    if (need.length && !pending && !section.search) {
       pending = loadMessages(core, need, cache).catch(() => []).then(() => {
         pending = null;
-        if (isCurrent() && host.isConnected !== false) render();
+        if (!disposed && isCurrent() && host.isConnected !== false) render();
       });
     }
     return pending;
   };
 
-  const setShown = (list) => {
+  const setShown = (list, resetScroll = true) => {
     state.shown = list;
     for (const node of state.rendered.values()) release(node);
     state.rendered.clear();
-    scroller.scrollTop = 0;
+    if (resetScroll) scroller.scrollTop = 0;
     render();
   };
-  const applyFilter = () => {
+  const applyFilter = (resetScroll = true) => {
+    if (disposed) return;
     if (clear) clear.hidden = !input.value;
-    setShown(filterMedia(state.all, input?.value || "", nameOf));
+    setShown(filterMedia(state.all, input?.value || "", nameOf), resetScroll);
   };
+  // Search input is live immediately — users can type while batches hydrate.
+  if (input && clear) {
+    input.addEventListener("input", () => applyFilter(true));
+    clear.addEventListener("click", () => { input.value = ""; applyFilter(true); input.focus?.(); });
+  }
 
   const itemAt = (node) => cache.get(state.shown[Number(node.dataset.index)]?.id);
   scroller.addEventListener("scroll", () => render());
   if (grid && typeof ResizeObserver !== "undefined") {
-    new ResizeObserver(() => { if (host.isConnected !== false) render(); }).observe(scroller);
+    resizeObs = new ResizeObserver(() => { if (!disposed && host.isConnected !== false) render(); });
+    resizeObs.observe(scroller);
   }
   scroller.addEventListener("click", (e) => {
     const node = e.target?.closest?.(".media-tile, .media-row");
@@ -367,29 +412,70 @@ function mountSection(host, section, ids, cache, opts) {
     audio.play?.()?.catch?.(() => {});
   };
 
+  let refreshQueued = false;
+  const alive = () => !disposed && isCurrent();
+  // Coalesce per-message/per-info callbacks into one in-place filter render
+  // per batch (microtask), preserving scroll position (resetScroll = false).
+  const scheduleRefresh = () => {
+    if (!alive() || refreshQueued) return;
+    refreshQueued = true;
+    Promise.resolve().then(() => {
+      refreshQueued = false;
+      if (alive()) applyFilter(false);
+    });
+  };
+
+  const dispose = () => {
+    if (disposed) return;
+    disposed = true;
+    try { resizeObs?.disconnect?.(); } catch {}
+    resizeObs = null;
+    try { player?.audio?.pause?.(); } catch {}
+    try { player?.audio?.removeAttribute?.("src"); } catch {}
+    try { player?.box?.remove?.(); } catch {}
+    player = null;
+    pending = null;
+    for (const node of state.rendered.values()) release(node);
+    state.rendered.clear();
+    state.all = [];
+    state.shown = [];
+    infos.clear();
+    names.clear();
+  };
+
   const ready = (async () => {
     if (section.search) {
       for (const id of ids) { const c = cache.peek(id); if (c) names.set(id, mediaItemName(c)); }
-      await loadMessages(core, ids, cache, (m) => names.set(m.id, mediaItemName(m)));
+      // Initial paint + live search listeners are already wired; hydrate in
+      // bounded parallel batches that re-filter as names/manifests arrive.
+      applyFilter(false);
+      const jobs = [
+        loadMessages(core, ids, cache, (m) => {
+          if (disposed) return;
+          names.set(m.id, mediaItemName(m));
+          scheduleRefresh();
+        }, { concurrency: MEDIA_LOAD_CONCURRENCY, shouldContinue: alive }),
+      ];
       if (section.key === "apps" && opts.appInfo) {
-        for (const id of ids) {
+        jobs.push(mapLimit(ids, APP_INFO_CONCURRENCY, async (id) => {
           try {
             const info = await opts.appInfo(id);
-            if (info) { infos.set(id, info); if (info.name) names.set(id, info.name); }
+            if (alive() && info) {
+              infos.set(id, info);
+              if (info.name) names.set(id, info.name);
+            }
           } catch {}
-        }
+          scheduleRefresh();
+        }, alive));
       }
+      await Promise.all(jobs);
       state.loaded = true;
-      if (!isCurrent()) return;
-      if (input) {
-        input.addEventListener("input", applyFilter);
-        clear.addEventListener("click", () => { input.value = ""; applyFilter(); input.focus?.(); });
-      }
-      applyFilter();
+      if (!alive()) return;
+      applyFilter(false);
     } else {
       await render();
     }
   })();
 
-  return { state, input, scroller, render, ready, infos };
+  return { state, input, scroller, render, ready, infos, dispose, get disposed() { return disposed; } };
 }
