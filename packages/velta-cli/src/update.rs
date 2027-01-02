@@ -1868,15 +1868,25 @@ mod tests {
             }
             fs::rename(from, to)
         });
-        assert!(res.is_ok(), "post-swap .prev failure must not fail update: {res:?}");
+        assert!(
+            res.is_ok(),
+            "post-swap .prev failure must not fail update: {res:?}"
+        );
         assert_eq!(fs::read(&exe).unwrap(), b"v3", "new binary installed");
-        assert_eq!(fs::read(&prev).unwrap(), b"v1", "old .prev untouched on failed save");
+        assert_eq!(
+            fs::read(&prev).unwrap(),
+            b"v1",
+            "old .prev untouched on failed save"
+        );
         let leftovers: Vec<_> = fs::read_dir(dir.path())
             .unwrap()
             .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
             .filter(|n| n.starts_with(".velta-prev-") || n.starts_with(".velta-update-"))
             .collect();
-        assert!(leftovers.is_empty(), "staging temp files left: {leftovers:?}");
+        assert!(
+            leftovers.is_empty(),
+            "staging temp files left: {leftovers:?}"
+        );
     }
 
     #[test]

@@ -2285,7 +2285,14 @@ fn msg_row_counts(
         .map(|m| {
             let key = (m.id, w);
             let mut meta_hasher = std::collections::hash_map::DefaultHasher::new();
-            (&m.timestamp, &m.from, &m.mention, &m.quote, &m.attachment, &m.is_image)
+            (
+                &m.timestamp,
+                &m.from,
+                &m.mention,
+                &m.quote,
+                &m.attachment,
+                &m.is_image,
+            )
                 .hash(&mut meta_hasher);
             let meta_hash = meta_hasher.finish();
             if let Some(e) = cache
@@ -5839,17 +5846,28 @@ sys.exit(p.wait())
         let mut app = sample_app();
         app.msgs.clear();
         for i in 0..(WRAP_CACHE_MAX_ENTRIES + 500) {
-            push_test_msg(&mut app, (i + 1) as u32, "body text long enough to wrap a little bit at narrow widths");
+            push_test_msg(
+                &mut app,
+                (i + 1) as u32,
+                "body text long enough to wrap a little bit at narrow widths",
+            );
         }
         let mut cache = HashMap::new();
         let counts1 = msg_row_counts(&mut cache, &app.msgs, 20);
-        assert!(cache.len() <= WRAP_CACHE_MAX_ENTRIES, "cache must stay bounded: {}", cache.len());
+        assert!(
+            cache.len() <= WRAP_CACHE_MAX_ENTRIES,
+            "cache must stay bounded: {}",
+            cache.len()
+        );
         let fresh = msg_row_counts(&mut HashMap::new(), &app.msgs, 20);
         assert_eq!(counts1, fresh, "evicted entries recomputed to exact counts");
         // Metadata-only change (attachment change with identical text) invalidates entry.
         app.msgs[0].attachment = Some("attachment-changed".into());
         let updated = msg_row_counts(&mut cache, &app.msgs, 20);
-        assert_eq!(updated[0], msg_row_counts(&mut HashMap::new(), &app.msgs, 20)[0]);
+        assert_eq!(
+            updated[0],
+            msg_row_counts(&mut HashMap::new(), &app.msgs, 20)[0]
+        );
     }
 
     #[test]
