@@ -1,4 +1,4 @@
-// chat-refs.js — "#C<8hex>" group chat references (#1161). Pure string logic.
+// chat-refs.js — "#C<8hex>" group chat references (#1161): token parsing + local chip resolver.
 //
 // A token is "#C" followed by exactly 8 hex chars: the first 8 lowercase
 // hex chars of SHA-256 over "velta-chat-ref:" + the group's grpid, which
@@ -9,6 +9,8 @@
 //
 // Same boundaries as msg-refs.js so a token glued to a word, URL or path
 // stays literal, and "#C…" never collides with "#V…" or hashtags.
+
+import { LruCache } from "./lru.js";
 
 const REF = /#c([0-9a-f]{8})/gi;
 const BAD_BEFORE = /[\p{L}\p{M}\p{N}_&#/:.@\-=?%+]/u;
@@ -48,30 +50,94 @@ export function chatRefToken(ref) {
 // sender cannot attach a spoofed group name to someone else's #C hash.
 // Unresolved (non-member / missing locally) keeps the plain #C token chip.
 
-export function createChatRefResolver({ findChatByRef, getChat, resolveAvatar = (u) => u, now = () => Date.now(), positiveMs = 60000, negativeMs = 15000 }) {
-  const cache = new Map(); // hex -> { p, ts, ok }
+export function createChatRefResolver({ findChatByRef, findChatsByRefs = null, getChat, resolveAvatar = (u) => u, now = () => Date.now(), positiveMs = 60000, negativeMs = 15000, maxItems = 512 }) {
+  const cache = new LruCache({ maxItems, maxBytes: Number.MAX_SAFE_INTEGER }); // hex -> { p, ts, ok }
+  const canBatch = typeof findChatsByRefs === "function";
+
+  const chatMeta = (chatId) => {
+    if (!(Number(chatId) > 0) || typeof getChat !== "function") return Promise.resolve(null);
+    return Promise.resolve(getChat(Number(chatId))).then((info) => {
+      const name = String(info?.name || "").trim();
+      if (!info || !name) return null;
+      return {
+        chatId: Number(chatId),
+        name,
+        color: info.avatarColor || info.color || "",
+        avatar: info.avatar ? resolveAvatar(info.avatar) || "" : "",
+      };
+    }).catch(() => null);
+  };
+
+  // Microtask-coalesced batch queue: N chip hydrations in one render tick share
+  // ceil(N/64) sequential find_chats_by_refs RPCs (bounded concurrency = 1).
+  let queue = [];
+  let scheduled = false;
+
+  const flushBatch = async () => {
+    scheduled = false;
+    const batch = queue;
+    queue = [];
+    const live = [];
+    for (const b of batch) {
+      if (cache.peek(b.hex) === b.entry) live.push(b);
+      else b.resolve(null); // cleared/evicted while queued: settle immediately
+    }
+    for (let i = 0; i < live.length; i += 64) {
+      const part = live.slice(i, i + 64);
+      let raw = null;
+      let failed = false;
+      try {
+        raw = await findChatsByRefs(part.map(b => b.hex));
+      } catch {
+        failed = true;
+      }
+      await Promise.all(part.map(async (b) => {
+        if (failed) {
+          // Transient RPC failure is never negative-cached.
+          if (cache.peek(b.hex) === b.entry) cache.delete(b.hex);
+          b.entry.ts = now();
+          b.resolve(null);
+          return;
+        }
+        const id = raw instanceof Map
+          ? raw.get(b.hex)
+          : (raw && typeof raw === "object" ? (raw[b.hex] ?? raw[b.hex.toLowerCase()]) : null);
+        const meta = await chatMeta(id);
+        b.entry.ok = !!meta;
+        b.entry.ts = now();
+        b.resolve(meta);
+      }));
+    }
+  };
+
+  const lookupBatch = (hex) => {
+    const ts = now();
+    const hit = cache.get(hex);
+    if (hit && ts - hit.ts < (hit.ok ? positiveMs : negativeMs)) return hit.p;
+    let resolve;
+    const p = new Promise((r) => { resolve = r; });
+    const entry = { p, ts, ok: false };
+    cache.set(hex, entry);
+    queue.push({ hex, entry, resolve });
+    if (!scheduled) {
+      scheduled = true;
+      queueMicrotask(() => { flushBatch().catch(() => {}); });
+    }
+    return p;
+  };
+
   return {
     lookup(refHex) {
       const hex = normalizeChatRef(refHex);
-      if (!hex || typeof findChatByRef !== "function") return Promise.resolve(null);
+      if (!hex) return Promise.resolve(null);
+      if (canBatch) return lookupBatch(hex);
+      if (typeof findChatByRef !== "function") return Promise.resolve(null);
       const ts = now();
       const hit = cache.get(hex);
       if (hit && ts - hit.ts < (hit.ok ? positiveMs : negativeMs)) return hit.p;
       const p = Promise.resolve()
         .then(() => findChatByRef(hex))
-        .then((chatId) => {
-          if (!(Number(chatId) > 0) || typeof getChat !== "function") return null;
-          return Promise.resolve(getChat(Number(chatId))).then((info) => {
-            const name = String(info?.name || "").trim();
-            if (!info || !name) return null;
-            return {
-              chatId: Number(chatId),
-              name,
-              color: info.avatarColor || info.color || "",
-              avatar: info.avatar ? resolveAvatar(info.avatar) || "" : "",
-            };
-          });
-        })
+        .then((chatId) => chatMeta(chatId))
         .catch(() => null);
       const entry = { p, ts, ok: false };
       p.then((meta) => { if (meta) entry.ok = true; });
@@ -79,6 +145,7 @@ export function createChatRefResolver({ findChatByRef, getChat, resolveAvatar = 
       return p;
     },
     clear() { cache.clear(); },
+    size() { return cache.size; },
   };
 }
 

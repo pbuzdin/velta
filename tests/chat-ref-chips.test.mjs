@@ -206,3 +206,80 @@ test("context menu uses existing translated action labels in ru and fr", () => {
     }
   }
 });
+
+
+test("batch resolver coalesces a render burst into one find_chats_by_refs call (chunks of 64) and negative-caches misses", async () => {
+  let clock = 1000;
+  const batchCalls = [];
+  let failNext = false;
+  const r = createChatRefResolver({
+    now: () => clock,
+    negativeMs: 300000,
+    findChatsByRefs: async (hexes) => {
+      batchCalls.push(hexes);
+      if (failNext) { failNext = false; throw new Error("rpc down"); }
+      const out = {};
+      for (const h of hexes) if (h === "11111111" || h === "22222222") out[h] = h === "11111111" ? 11 : 22;
+      return out;
+    },
+    getChat: async (id) => ({ id, name: `Group ${id}`, avatarColor: "#123456" }),
+  });
+
+  const hexes = ["11111111", "22222222"];
+  for (let i = 0; i < 38; i++) hexes.push((0x30000000 + i).toString(16));
+  const many = [];
+  for (const h of hexes) {
+    many.push(r.lookup("#C" + h.toUpperCase()));
+    many.push(r.lookup(h)); // duplicate in same tick shares entry
+  }
+  const results = await Promise.all(many);
+  assert.equal(batchCalls.length, 1, "80 same-tick lookups (40 unique refs) coalesce into ONE batch RPC");
+  assert.equal(batchCalls[0].length, 40);
+  assert.deepEqual(results[0], { chatId: 11, name: "Group 11", color: "#123456", avatar: "" });
+  assert.deepEqual(results[1], { chatId: 11, name: "Group 11", color: "#123456", avatar: "" });
+  assert.deepEqual(results[2], { chatId: 22, name: "Group 22", color: "#123456", avatar: "" });
+  assert.equal(results[4], null, "miss resolves null");
+
+  // Negative cache suppresses misses for negativeMs; errors are not negative-cached.
+  await r.lookup("30000000");
+  assert.equal(batchCalls.length, 1, "negative hit within TTL makes no RPC");
+  clock += 300_001;
+  await r.lookup("30000000");
+  assert.equal(batchCalls.length, 2, "expired negative entry refreshes");
+
+  failNext = true;
+  assert.equal(await r.lookup("11111111"), null, "batch error resolves null");
+  assert.deepEqual(await r.lookup("11111111"), { chatId: 11, name: "Group 11", color: "#123456", avatar: "" }, "failed batch is not cached");
+
+  // Chunking at 64: 150 distinct uncached refs -> 3 sequential batch calls.
+  batchCalls.length = 0;
+  const big = [];
+  for (let i = 0; i < 150; i++) big.push(r.lookup((0x10000000 + i).toString(16)));
+  await Promise.all(big);
+  assert.deepEqual(batchCalls.map(c => c.length), [64, 64, 22]);
+  r.clear();
+});
+
+test("batch resolver cache is bounded by maxItems (LruCache) and clear() settles queued lookups", async () => {
+  let calls = 0;
+  const r = createChatRefResolver({
+    maxItems: 10,
+    findChatsByRefs: async (hexes) => {
+      calls++;
+      const out = {};
+      for (const h of hexes) out[h] = Number.parseInt(h.slice(-4), 16) + 1;
+      return out;
+    },
+    getChat: async (id) => ({ id, name: "G" + id }),
+  });
+  for (let i = 1; i <= 30; i++) {
+    await r.lookup(i.toString(16).padStart(8, "0"));
+  }
+  assert.ok(r.size() <= 10, `LRU size ${r.size()} bounded by maxItems=10`);
+
+  r.clear();
+  const pending = r.lookup("00000099");
+  r.clear();
+  assert.equal(await pending, null, "lookup cleared before microtask flush resolves null instead of hanging");
+  assert.equal(calls, 30, "cleared queued lookup never fired a batch RPC");
+});

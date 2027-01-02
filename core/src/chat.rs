@@ -5592,9 +5592,26 @@ pub async fn get_chat_ref(context: &Context, chat_id: ChatId) -> Result<Option<S
 /// `grpid` hashes to `ref_hex`, or `None`. Group refs are account-wide, not
 /// chat-scoped. On the rare 32-bit collision the oldest group (lowest id) wins.
 pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option<ChatId>> {
-    let Some(want) = normalize_chat_ref(ref_hex) else {
-        return Ok(None);
-    };
+    let refs = [ref_hex.to_string()];
+    Ok(find_chats_by_refs(context, &refs)
+        .await?
+        .into_values()
+        .next())
+}
+
+/// Batch `find_chat_by_ref`: resolves many refs with ONE group query and ONE
+/// SHA-256 per distinct group `grpid` instead of scanning and hashing per ref.
+/// Map keys are normalized lowercase 8-hex strings; invalid inputs and misses
+/// are omitted. Invalid/empty input runs no SQL. Oldest id wins on hash collision.
+pub async fn find_chats_by_refs(
+    context: &Context,
+    refs: &[String],
+) -> Result<std::collections::HashMap<String, ChatId>> {
+    let want: std::collections::HashSet<String> =
+        refs.iter().filter_map(|r| normalize_chat_ref(r)).collect();
+    if want.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
     let rows: Vec<(ChatId, String)> = context
         .sql
         .query_map_vec(
@@ -5605,10 +5622,16 @@ pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .await?;
-    Ok(rows
+    let mut by_hash: std::collections::HashMap<String, ChatId> = std::collections::HashMap::new();
+    for (id, grpid) in rows {
+        if let Some(h) = chat_ref_hex(&grpid) {
+            by_hash.entry(h).or_insert(id);
+        }
+    }
+    Ok(want
         .into_iter()
-        .find(|(_, grpid)| chat_ref_hex(grpid).as_deref() == Some(want.as_str()))
-        .map(|(id, _)| id))
+        .filter_map(|h| by_hash.get(&h).copied().map(|id| (h, id)))
+        .collect())
 }
 
 #[cfg(test)]

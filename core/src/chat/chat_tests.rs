@@ -6648,6 +6648,58 @@ async fn test_unpromoted_group_start_message() -> Result<()> {
 ///
 /// With RFC 9788 header protection all outer headers should be ignored.
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_find_chats_by_refs_batch() -> Result<()> {
+    let alice = TestContext::new().await;
+    let g1 = create_group(&alice, "Batch group one").await?;
+    let g2 = create_group(&alice, "Batch group two").await?;
+    let g_dup = create_group(&alice, "Batch group dup").await?;
+    for (g, grpid) in [
+        (g1, "grp-batch-1"),
+        (g2, "grp-batch-2"),
+        (g_dup, "grp-batch-1"),
+    ] {
+        alice
+            .sql
+            .execute("UPDATE chats SET grpid=? WHERE id=?", (grpid, g))
+            .await?;
+    }
+    let h1 = chat_ref_hex("grp-batch-1").unwrap();
+    let h2 = chat_ref_hex("grp-batch-2").unwrap();
+
+    let refs = vec![
+        format!("#C{}", h1.to_uppercase()),
+        h2.clone(),
+        h1.clone(),
+        "deadbeef".to_string(),
+        "#V57f4222d".to_string(),
+    ];
+    let got = find_chats_by_refs(&alice, &refs).await?;
+    assert_eq!(got.len(), 2);
+    assert_eq!(got.get(&h1), Some(&g1));
+    assert_eq!(got.get(&h2), Some(&g2));
+
+    assert!(find_chats_by_refs(&alice, &[]).await?.is_empty());
+    assert!(
+        find_chats_by_refs(&alice, &["bad".to_string()])
+            .await?
+            .is_empty()
+    );
+    assert_eq!(find_chat_by_ref(&alice, &h1).await?, Some(g1));
+
+    alice
+        .sql
+        .execute("UPDATE chats SET blocked=1 WHERE id=?", (g2,))
+        .await?;
+    let got2 = find_chats_by_refs(&alice, &refs).await?;
+    assert_eq!(got2.len(), 1);
+    assert!(
+        !got2.contains_key(&h2),
+        "blocked groups excluded from batch"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_broadcast_message_replaced_to() -> Result<()> {
     let mut tcm = TestContextManager::new();
     let alice = &tcm.alice().await;

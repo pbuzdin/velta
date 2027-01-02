@@ -940,7 +940,7 @@ class AppModel(
         scope.launch {
             try {
                 // DC_GCL_ARCHIVED_ONLY = 0x01 (web getChatListIds archived:true).
-                val loaded = veltaCore.chatlistPage(id, listFlags = 1)
+                val loaded = veltaCore.chatlistAll(id, listFlags = 1)
                     ?: veltaCore.chatlistItems(id, veltaCore.chatlistEntries(id, listFlags = 1))
                 archivedChats = loaded
                     .sortedWith(compareByDescending<ChatListItem> { it.isPinned }.thenByDescending { it.lastUpdated ?: 0L })
@@ -3442,7 +3442,7 @@ class AppModel(
         if (veltaCore == null || id == null) return
         chatsLoading = true
         try {
-            val items = veltaCore.chatlistPage(id)
+            val items = veltaCore.chatlistAll(id)
                 ?: veltaCore.chatlistItems(id, veltaCore.chatlistEntries(id))
             chats = items.sortedWith(
                 compareByDescending<ChatListItem> { it.isPinned }

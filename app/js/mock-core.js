@@ -228,7 +228,9 @@ export class MockCore extends EventTarget {
     // Reply-thread fixture: the trip plan (outgoing) and the edited one
     // (incoming) carry real quote ids, so both sides show the "N replies"
     // count and the round thread button (contrast + screenshots).
-    const tripPlan = this._mkMsg(this.chats[2], { from: 1, text: "Trip plan: we take the morning train, and the long footer with the packing list got cut [...]", fullText: "Trip plan: we take the morning train at 09:15, meet at platform 3, and bring the packing list, rain jackets, maps, tickets, chargers and snacks for the whole week.", ts: now - 120e3, hasHtml: true });
+    const tripFullBody = "Trip plan: we take the morning train at 09:15, meet at platform 3, and bring the packing list, rain jackets, maps, tickets, chargers and snacks for the whole week.";
+    const tripPlan = this._mkMsg(this.chats[2], { from: 1, text: "Trip plan: we take the morning train, and the long footer with the packing list got cut [...]", textTruncated: true, ts: now - 120e3, hasHtml: true });
+    this._fullBodies = new Map([[tripPlan.id, tripFullBody]]);
     const editedHers = this._mkMsg(this.chats[2], { from: 2, fromVelta: true, edited: true, text: "Edited on her side", ts: now - 100e3, quote: { id: tripPlan.id, text: "Trip plan: the morning train", fromContact: { name: "You" } } });
     this.chats[2].messages.push(
       tripPlan,
@@ -332,6 +334,7 @@ export class MockCore extends EventTarget {
       quote: null,
       reactions: null,
       fwdFrom: null,
+      textTruncated: false,
     }, over);
     // Own demo messages rest at "delivered" (single check) like the real
     // core before any MDN; incoming default to seen. A 1:1 peer demonstrably
@@ -661,6 +664,18 @@ export class MockCore extends EventTarget {
       if ((await mockChatRefHex(c.grpid)) === want) return c.id;
     }
     return null;
+  }
+
+  async findChatsByRefs(refs) {
+    const want = new Set((Array.isArray(refs) ? refs : []).map(normalizeChatRef).filter(Boolean).slice(0, 256));
+    const out = {};
+    if (!want.size) return out;
+    for (const c of this.chats) {
+      if (c.kind !== "group" || c.blocked || !c.grpid) continue;
+      const h = await mockChatRefHex(c.grpid);
+      if (want.has(h) && !(h in out)) out[h] = c.id;
+    }
+    return out;
   }
 
   // Demo group membership — deterministic per chat (self is always a member)
@@ -1203,18 +1218,30 @@ export class MockCore extends EventTarget {
     this._emit("msg-updated", { chatId, msg: this._decorate(m) });
   }
 
+  async getMessageFullText(msgId) {
+    const id = Number(msgId);
+    for (const c of this.chats) {
+      const m = c.messages.find(x => x.id === id);
+      if (!m) continue;
+      if (this._fullBodies?.has(id)) return this._fullBodies.get(id);
+      return m.hasHtml ? null : m.text;
+    }
+    return null;
+  }
+
   async editMessage(chatId, msgId, text) {
     const c = this.chats.find(x => x.id === chatId);
     const m = c?.messages.find(x => x.id === msgId);
     if (!m) return;
     m.text = text;
     m.edited = true;
-    if (m.fullText) {
+    if (m.textTruncated) {
       // Core plain edit sets mime_modified = false and keeps edited text
       // untruncated on the sender side.
       m.hasHtml = false;
-      m.fullText = null;
+      m.textTruncated = false;
     }
+    this._fullBodies?.delete(m.id);
     this._emit("msg-updated", { chatId, msg: this._decorate(m) });
   }
 

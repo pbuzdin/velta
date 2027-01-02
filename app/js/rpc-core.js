@@ -1104,9 +1104,9 @@ export class JsonRpcCore extends EventTarget {
       // Core has_html(): mime_modified (HTML/original stored) or display-truncated
       // plain text (truncated_text preview). False on forwarded copies.
       hasHtml: !!m.hasHtml,
-      // #1095: full plain text only when plain text was display-truncated (edit
-      // prefill); null otherwise so normal messages never duplicate text.
-      fullText: typeof m.fullText === "string" ? m.fullText : null,
+      // #1095: display-truncated plain text marker; full DB text is fetched on
+      // demand via getMessageFullText only when Edit is tapped.
+      textTruncated: m.textTruncated === true,
       // Core-reported pixel size of images (0 when unknown) — the chat view
       // uses these to reserve the exact image box before the file decodes.
       dimensionsWidth: m.dimensionsWidth > 0 ? m.dimensionsWidth : null,
@@ -1783,61 +1783,52 @@ export class JsonRpcCore extends EventTarget {
   }
 
   async getChatList({ query = "", archived = false } = {}, accountId = this.accountId) {
-    // #799: get_chatlist_page returns ordered ids plus first-screen items
-    // (older cores hydrate all items); _chatListPage batch-loads any missing
-    // rows via get_chatlist_items_by_entries. Incremental refresh stays on
-    // getChatListIds + getChatListItems. A null answer is an old mock, not a
-    // missing method. Method-not-found sticks.
-    if (!this._noChatListPage) {
-      const page = await this._chatListPage({ query, archived }, accountId);
-      if (page) return page;
+    // Full-list consumers hydrate all rows in ONE get_chatlist_all call — no
+    // 50-row get_chatlist_page pre-call plus an eager `missing` second round
+    // trip. Cores without get_chatlist_all fall back once to
+    // get_chatlist_entries + one batched get_chatlist_items_by_entries.
+    // Method-not-found sticks. Incremental refresh stays on
+    // getChatListIds + getChatListItems.
+    if (!this._noChatListAll) {
+      try {
+        const raw = await this._call(
+          "get_chatlist_all", accountId, archived ? 1 : null, query || null, null,
+        );
+        if (raw && Array.isArray(raw.ids)) {
+          const rawItems = raw.items || {};
+          const byId = new Map();
+          const missing = [];
+          for (const id of raw.ids) {
+            const item = rawItems[id];
+            if (item === undefined) {
+              missing.push(id);
+            } else if (item?.kind === "ChatListItem") {
+              byId.set(id, this._mapChatListItem(item));
+            } else {
+              if (item?.kind === "Error") rustLog(`getChatList item error: ${JSON.stringify(item)}`);
+              byId.set(id, null);
+            }
+          }
+          if (missing.length) {
+            const fetched = await this.getChatListItems(missing, accountId);
+            for (const [id, chat] of fetched) byId.set(id, chat);
+          }
+          return raw.ids.map(id => byId.get(id)).filter(Boolean);
+        }
+      } catch (error) {
+        const msg = String(error?.message || error);
+        if (/method not found|-32601|unknown method|Unexpected RPC/i.test(msg)) {
+          this._noChatListAll = true;
+        } else {
+          throw error;
+        }
+      }
     }
     const ids = await this.getChatListIds({ query, archived }, accountId);
     if (!ids.length) return [];
     // keep the core's order (ids are already sorted by the chatlist)
     const items = await this.getChatListItems(ids, accountId);
     return ids.map(id => items.get(id)).filter(Boolean);
-  }
-
-  // #799. null = use get_chatlist_entries + get_chatlist_items_by_entries.
-  // A real RPC failure still throws.
-  async _chatListPage({ query = "", archived = false } = {}, accountId = this.accountId) {
-    if (this._noChatListPage) return null;
-    try {
-      const raw = await this._call(
-        "get_chatlist_page", accountId, archived ? 1 : null, query || null, null,
-      );
-      if (!raw || !Array.isArray(raw.ids)) return null;
-      const rawItems = raw.items || {};
-      const byId = new Map();
-      const missing = [];
-      for (const id of raw.ids) {
-        if (rawItems[id] === undefined) {
-          missing.push(id);
-          continue;
-        }
-        const item = rawItems[id];
-        if (item?.kind === "ChatListItem") {
-          byId.set(id, this._mapChatListItem(item));
-        } else {
-          if (item?.kind === "Error") rustLog(`getChatList item error: ${JSON.stringify(item)}`);
-          byId.set(id, null);
-        }
-      }
-      if (missing.length) {
-        // Subsequent rows load in one batched call (core batches SQL per chunk).
-        const fetched = await this.getChatListItems(missing, accountId);
-        for (const [id, chat] of fetched) byId.set(id, chat);
-      }
-      return raw.ids.map(id => byId.get(id)).filter(Boolean);
-    } catch (error) {
-      const msg = String(error?.message || error);
-      if (/method not found|-32601|unknown method|Unexpected RPC/i.test(msg)) {
-        this._noChatListPage = true;
-        return null;
-      }
-      throw error;
-    }
   }
 
   // Channels the member cannot post in (and other read-only chats) — the
@@ -2177,6 +2168,23 @@ export class JsonRpcCore extends EventTarget {
     const { accountId } = this;
     const id = await this._call("find_chat_by_ref", accountId, String(ref ?? ""));
     return Number(id) > 0 ? Number(id) : null;
+  }
+
+  // #1161 batch: resolves up to 256 refs in one RPC. Returns plain object
+  // mapping lowercase 8-hex -> local chat id for found groups only.
+  async findChatsByRefs(refs) {
+    if (!Array.isArray(refs) || !refs.length) return {};
+    const { accountId } = this;
+    const res = await this._call("find_chats_by_refs", accountId, refs.map(String).slice(0, 256));
+    return res && typeof res === "object" ? res : {};
+  }
+
+  // #1095: full DB plain text for Edit prefill, fetched on demand only for
+  // display-truncated rows (`textTruncated`); null for HTML-modified mail.
+  async getMessageFullText(msgId) {
+    const { accountId } = this;
+    const full = await this._call("get_message_full_text", accountId, Number(msgId));
+    return typeof full === "string" ? full : null;
   }
 
   // RFC 724 Message-ID and IMAP server locations. Not on the message object.

@@ -5435,11 +5435,172 @@ pub async fn get_last_message_ids(
     dict(
         id="#741 tail-order test (chat_tests.rs)",
         file="core/src/chat/chat_tests.rs",
-        applied="async fn test_last_message_ids_are_bounded_and_keep_chat_order()",
-        anchor="""/// Velta #684 (#682): get_first_unread_msg_id() answers in one SQL query
+        applied=r"""async fn test_velta_find_chats_by_refs_batch() -> Result<()> {""",
+        anchor=r"""ad", worker_threads = 2)]
+async fn test_broadcast_message_replaced_to() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+
+    let alice_broadcast_id = create_broadcast(alice, "Channel".to_string()).await?;
+    let qr = get_securejoin_qr(alice, Some(alice_broadcast_id))
+        .await
+        .unwrap();
+    let bob_chat_id = tcm.exec_securejoin_qr(bob, alice, &qr).await;
+
+    let mut sent = alice.send_text(alice_broadcast_id, "Hello!").await;
+    sent.payload = sent
+        .payload
+        .replace("To: ", "To: mallory@example.org\r\nX-Foobar: ");
+    let bob_msg = bob.recv_msg(&sent).await;
+
+    // The message should be assigned to the broadcast chat
+    // and not to some ad hoc group with mallory@example.org
+    assert_eq!(bob_msg.chat_id, bob_chat_id);
+
+    Ok(())
+}
+
+/// Tests that long plain text is truncated even if HTML is attached.
+///
+/// There is then no way to see full plain text,
+/// but it is the sender's problem if the sender puts different text in HTML.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_long_html_message() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+
+    let long_txt = long_text();
+    let alice_chat_id = alice.create_chat_id(bob).await;
+    let mut msg = Message::new_text(long_txt.clone());
+    msg.set_html(Some("Some <b>HTML</b> text".to_string()));
+    assert!(msg.mime_modified);
+    send_msg(alice, alice_chat_id, &mut msg).await?;
+
+    let bob_msg = bob.recv_msg(&alice.pop_sent_msg().await).await;
+    assert!(bob_msg.mime_modified);
+    assert!(bob_msg.has_html());
+    assert!(bob_msg.get_text().matches("just repeated.").count() < REPEAT_CNT);
+    assert_eq!(
+        bob_msg.get_text(),
+        bob_msg.truncated_text.as_deref().unwrap()
+    );
+    assert_eq!(bob_msg.text, long_txt.trim_end());
+    let html = bob_msg.id.get_html(bob).await?.unwrap();
+    assert_eq!(html, "Some <b>HTML</b> text");
 """,
-        where="before",
-        text="""#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        where=r"""replace""",
+        text=r"""ad", worker_threads = 2)]
+async fn test_velta_find_chats_by_refs_batch() -> Result<()> {
+    let alice = TestContext::new().await;
+    let g1 = create_group(&alice, "Batch group one").await?;
+    let g2 = create_group(&alice, "Batch group two").await?;
+    let g_dup = create_group(&alice, "Batch group dup").await?;
+    for (g, grpid) in [
+        (g1, "grp-batch-1"),
+        (g2, "grp-batch-2"),
+        (g_dup, "grp-batch-1"),
+    ] {
+        alice
+            .sql
+            .execute("UPDATE chats SET grpid=? WHERE id=?", (grpid, g))
+            .await?;
+    }
+    let h1 = chat_ref_hex("grp-batch-1").unwrap();
+    let h2 = chat_ref_hex("grp-batch-2").unwrap();
+
+    let refs = vec![
+        format!("#C{}", h1.to_uppercase()),
+        h2.clone(),
+        h1.clone(),
+        "deadbeef".to_string(),
+        "#V57f4222d".to_string(),
+    ];
+    let got = find_chats_by_refs(&alice, &refs).await?;
+    assert_eq!(got.len(), 2);
+    assert_eq!(got.get(&h1), Some(&g1));
+    assert_eq!(got.get(&h2), Some(&g2));
+
+    assert!(find_chats_by_refs(&alice, &[]).await?.is_empty());
+    assert!(
+        find_chats_by_refs(&alice, &["bad".to_string()])
+            .await?
+            .is_empty()
+    );
+    assert_eq!(find_chat_by_ref(&alice, &h1).await?, Some(g1));
+
+    alice
+        .sql
+        .execute("UPDATE chats SET blocked=1 WHERE id=?", (g2,))
+        .await?;
+    let got2 = find_chats_by_refs(&alice, &refs).await?;
+    assert_eq!(got2.len(), 1);
+    assert!(
+        !got2.contains_key(&h2),
+        "blocked groups excluded from batch"
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_broadcast_message_replaced_to() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+
+    let alice_broadcast_id = create_broadcast(alice, "Channel".to_string()).await?;
+    let qr = get_securejoin_qr(alice, Some(alice_broadcast_id))
+        .await
+        .unwrap();
+    let bob_chat_id = tcm.exec_securejoin_qr(bob, alice, &qr).await;
+
+    let mut sent = alice.send_text(alice_broadcast_id, "Hello!").await;
+    sent.payload = sent
+        .payload
+        .replace("To: ", "To: mallory@example.org\r\nX-Foobar: ");
+    let bob_msg = bob.recv_msg(&sent).await;
+
+    // The message should be assigned to the broadcast chat
+    // and not to some ad hoc group with mallory@example.org
+    assert_eq!(bob_msg.chat_id, bob_chat_id);
+
+    Ok(())
+}
+
+/// Tests that long plain text is truncated even if HTML is attached.
+///
+/// There is then no way to see full plain text,
+/// but it is the sender's problem if the sender puts different text in HTML.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_long_html_message() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = &tcm.alice().await;
+    let bob = &tcm.bob().await;
+
+    let long_txt = long_text();
+    let alice_chat_id = alice.create_chat_id(bob).await;
+    let mut msg = Message::new_text(long_txt.clone());
+    msg.set_html(Some("Some <b>HTML</b> text".to_string()));
+    assert!(msg.mime_modified);
+    send_msg(alice, alice_chat_id, &mut msg).await?;
+
+    let bob_msg = bob.recv_msg(&alice.pop_sent_msg().await).await;
+    assert!(bob_msg.mime_modified);
+    assert!(bob_msg.has_html());
+    assert!(bob_msg.get_text().matches("just repeated.").count() < REPEAT_CNT);
+    assert_eq!(
+        bob_msg.get_text(),
+        bob_msg.truncated_text.as_deref().unwrap()
+    );
+    assert_eq!(bob_msg.text, long_txt.trim_end());
+    let html = bob_msg.id.get_html(bob).await?.unwrap();
+    assert_eq!(html, "Some <b>HTML</b> text");
+
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn test_last_message_ids_are_bounded_and_keep_chat_order() -> Result<()> {
     let mut tcm = TestContextManager::new();
     let alice = tcm.alice().await;
@@ -5462,11 +5623,7 @@ async fn test_last_message_ids_are_bounded_and_keep_chat_order() -> Result<()> {
             _ => None,
         })
         .collect();
-    assert_eq!(get_last_message_ids(&alice, chat_id, 2).await?, expected);
-    Ok(())
-}
-
-""",
+    assert_eq!(get_last_message_ids(&alice, chat_id, 2).await?, expected);""",
     ),
     dict(
         id='#799 chat history window (chat.rs)',
@@ -5867,12 +6024,17 @@ pub struct ChatListPage {
         id='#799 chat list page endpoint (jsonrpc api.rs)',
         file='core/deltachat-jsonrpc/src/api.rs',
         applied='    async fn get_chatlist_page(',
-        anchor="""    // ---------------------------------------------
-    //  chat
-    // ---------------------------------------------
-""",
-        where='before',
-        text="""    /// Ordered ids plus first-screen chat-list items in one call (#799).
+        anchor=r"""      }
+        Ok(result)
+    }
+
+    //""",
+        where=r"""replace""",
+        text=r"""      }
+        Ok(result)
+    }
+
+    /// Ordered ids plus first-screen chat-list items in one call (#799).
     ///
     /// `ids` holds all matching chat ids in chatlist order. `items` hydrates only
     /// the first `CHATLIST_FIRST_SCREEN` entries; callers batch-load subsequent
@@ -5903,7 +6065,37 @@ pub struct ChatListPage {
         Ok(ChatListPage { ids, items })
     }
 
-""",
+    /// Ordered ids plus ALL chat-list items hydrated in batched SQL chunks in one call.
+    ///
+    /// Full-list callers use this instead of a first-screen `get_chatlist_page`
+    /// round trip immediately followed by `get_chatlist_items_by_entries` for
+    /// every remaining id. `get_chatlist_page` stays for callers that hydrate on
+    /// demand. Item SQL is chunked internally by `get_chat_list_items_batch`.
+    async fn get_chatlist_all(
+        &self,
+        account_id: u32,
+        list_flags: Option<u32>,
+        query_string: Option<String>,
+        query_contact_id: Option<u32>,
+    ) -> Result<ChatListPage> {
+        let ctx = self.get_context(account_id).await?;
+        let list = Chatlist::try_load(
+            &ctx,
+            list_flags.unwrap_or(0) as usize,
+            query_string.as_deref(),
+            query_contact_id.map(ContactId::new),
+        )
+        .await?;
+        let mut ids: Vec<u32> = Vec::with_capacity(list.len());
+        for i in 0..list.len() {
+            ids.push(list.get_chat_id(i)?.to_u32());
+        }
+        let items = get_chat_list_items_batch(&ctx, &ids).await;
+        Ok(ChatListPage { ids, items })
+    }
+
+    //""",
+        occ=2,
     ),
     dict(
         id='#799 chat history window test (chat_tests.rs)',
@@ -19628,49 +19820,71 @@ async fn test_velta_smtp_outage_dials_once_per_pass() -> Result<()> {
     dict(
         id="#1095 untruncated_plain_text getter (html.rs)",
         file="core/src/html.rs",
-        applied="pub fn untruncated_plain_text(&self) -> Option<&str> {",
-        anchor="    /// Set HTML part of a message that is about to be sent.\n",
-        where="before",
-        text=(
-            "    /// Velta #1095: full DB text of a display-truncated plain-text message,\n"
-            "    /// for editing prefill. `None` when text is not truncated or is\n"
-            "    /// HTML-modified (`mime_modified`).\n"
-            "    pub fn untruncated_plain_text(&self) -> Option<&str> {\n"
-            "        if !self.mime_modified && self.truncated_text.is_some() {\n"
-            "            Some(self.text.as_str())\n"
-            "        } else {\n"
-            "            None\n"
-            "        }\n"
-            "    }\n"
-            "\n"
-        ),
+        applied=r"""    /// Velta #1095: full DB text of a display-truncated plain-text message,""",
+        anchor=r"""truncated_text.is_some()
+    }
+
+    /// """,
+        where=r"""replace""",
+        text=r"""truncated_text.is_some()
+    }
+
+    /// Velta #1095: full DB text of a display-truncated plain-text message,
+    /// for editing prefill. `None` when text is not truncated or is
+    /// HTML-modified (`mime_modified`).
+    pub fn untruncated_plain_text(&self) -> Option<&str> {
+        if !self.mime_modified && self.truncated_text.is_some() {
+            Some(self.text.as_str())
+        } else {
+            None
+        }
+    }
+
+    /// Full DB plain text for on-demand Edit prefill (`get_message_full_text`):
+    /// `Some` for any non-HTML-modified message, `None` for `mime_modified`.
+    pub fn editable_full_text(&self) -> Option<&str> {
+        if self.mime_modified {
+            None
+        } else {
+            Some(self.text.as_str())
+        }
+    }
+
+    /// """,
     ),
     dict(
         id="#1095 MessageObject full_text field (message.rs)",
         file="core/deltachat-jsonrpc/src/api/types/message.rs",
-        applied="    full_text: Option<String>,",
-        anchor="    has_html: bool,\n",
-        where="after",
-        text=(
-            "    /// Velta #1095: full plain text for editing when display-truncated.\n"
-            "    full_text: Option<String>,\n"
-        ),
+        applied=r"""    /// Velta #1095: plain text is display-truncated; full body on demand via get_message_full_text.""",
+        anchor=r"""location: bool,
+    has_html: bool,
+    """,
+        where=r"""replace""",
+        text=r"""location: bool,
+    has_html: bool,
+    /// Velta #1095: plain text is display-truncated; full body on demand via get_message_full_text.
+    text_truncated: bool,
+    """,
     ),
     dict(
         id="#1095 MessageObject full_text init (message.rs)",
         file="core/deltachat-jsonrpc/src/api/types/message.rs",
-        applied="            full_text: message.untruncated_plain_text().map(str::to_owned),",
-        anchor="            has_html: message.has_html(),\n",
-        where="after",
-        text="            full_text: message.untruncated_plain_text().map(str::to_owned),\n",
+        applied=r"""            text_truncated: message.untruncated_plain_text().is_some(),""",
+        anchor=r"""s_html: message.has_html(),
+            """,
+        where=r"""replace""",
+        text=r"""s_html: message.has_html(),
+            text_truncated: message.untruncated_plain_text().is_some(),
+            """,
     ),
     dict(
         id="#1095 test first edit of truncated plain text (html.rs tests)",
         file="core/src/html.rs",
-        applied="async fn test_velta_edit_truncated_plain_text",
-        anchor='    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]\n    async fn test_cp1252_html() -> Result<()> {\n',
-        where="before",
-        text=r'''    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+        applied=r"""    async fn test_velta_edit_truncated_plain_text() -> Result<()> {""",
+        anchor=r""" worker_threads = 2)]
+    async fn test_""",
+        where=r"""replace""",
+        text=r""" worker_threads = 2)]
     async fn test_velta_edit_truncated_plain_text() -> Result<()> {
         let mut tcm = TestContextManager::new();
         let alice = &tcm.alice().await;
@@ -19684,6 +19898,7 @@ async fn test_velta_smtp_outage_dials_once_per_pass() -> Result<()> {
         assert!(m0.has_html());
         assert_eq!(m0.text, long_txt);
         assert_eq!(m0.untruncated_plain_text(), Some(m0.text.as_str()));
+        assert_eq!(m0.editable_full_text(), Some(m0.text.as_str()));
 
         let new_txt = format!("edited: {long_txt}");
         chat::send_edit_request(alice, m0.id, new_txt.clone()).await?;
@@ -19692,6 +19907,7 @@ async fn test_velta_smtp_outage_dials_once_per_pass() -> Result<()> {
         assert!(m1.is_edited());
         assert!(!m1.has_html());
         assert!(m1.untruncated_plain_text().is_none());
+        assert_eq!(m1.editable_full_text(), Some(m1.text.as_str()));
 
         let sent2 = alice.pop_sent_msg().await;
         let bob_m0 = bob.recv_msg(&sent1).await;
@@ -19707,10 +19923,13 @@ async fn test_velta_smtp_outage_dials_once_per_pass() -> Result<()> {
         let mut html_msg = Message::new_text("plain".to_string());
         html_msg.set_html(Some("<b>html</b>".to_string()));
         assert!(html_msg.untruncated_plain_text().is_none());
+        assert_eq!(html_msg.editable_full_text(), None);
         Ok(())
     }
 
-''',
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_""",
+        occ=15,
     ),
 
 
@@ -22899,12 +23118,18 @@ tokio = { workspace = true, features = ["full", "rt-multi-thread"] }
     dict(
         id="#1161 group chat reference helpers (chat.rs)",
         file="core/src/chat.rs",
-        applied="pub fn chat_ref_hex(grpid: &str) -> Option<String> {",
-        anchor="""#[cfg(test)]
-mod chat_tests;
+        applied=r"""/// Velta #1161: cross-device reference of a group chat for "#C<8hex>" group""",
+        anchor=r"""msg_id(ChatId::ARCHIVED_LINK);
+    }
+}
+
 """,
-        where="before",
-        text="""/// Velta #1161: cross-device reference of a group chat for "#C<8hex>" group
+        where=r"""replace""",
+        text=r"""msg_id(ChatId::ARCHIVED_LINK);
+    }
+}
+
+/// Velta #1161: cross-device reference of a group chat for "#C<8hex>" group
 /// mentions. First 4 bytes (8 lowercase hex chars) of SHA-256 over
 /// `"velta-chat-ref:" + grpid` (domain-separated from "#V" message refs),
 /// which every member of the group stores identically (unlike `chats.id`).
@@ -22955,9 +23180,26 @@ pub async fn get_chat_ref(context: &Context, chat_id: ChatId) -> Result<Option<S
 /// `grpid` hashes to `ref_hex`, or `None`. Group refs are account-wide, not
 /// chat-scoped. On the rare 32-bit collision the oldest group (lowest id) wins.
 pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option<ChatId>> {
-    let Some(want) = normalize_chat_ref(ref_hex) else {
-        return Ok(None);
-    };
+    let refs = [ref_hex.to_string()];
+    Ok(find_chats_by_refs(context, &refs)
+        .await?
+        .into_values()
+        .next())
+}
+
+/// Batch `find_chat_by_ref`: resolves many refs with ONE group query and ONE
+/// SHA-256 per distinct group `grpid` instead of scanning and hashing per ref.
+/// Map keys are normalized lowercase 8-hex strings; invalid inputs and misses
+/// are omitted. Invalid/empty input runs no SQL. Oldest id wins on hash collision.
+pub async fn find_chats_by_refs(
+    context: &Context,
+    refs: &[String],
+) -> Result<std::collections::HashMap<String, ChatId>> {
+    let want: std::collections::HashSet<String> =
+        refs.iter().filter_map(|r| normalize_chat_ref(r)).collect();
+    if want.is_empty() {
+        return Ok(std::collections::HashMap::new());
+    }
     let rows: Vec<(ChatId, String)> = context
         .sql
         .query_map_vec(
@@ -22968,10 +23210,16 @@ pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option
             |row| Ok((row.get(0)?, row.get(1)?)),
         )
         .await?;
-    Ok(rows
+    let mut by_hash: std::collections::HashMap<String, ChatId> = std::collections::HashMap::new();
+    for (id, grpid) in rows {
+        if let Some(h) = chat_ref_hex(&grpid) {
+            by_hash.entry(h).or_insert(id);
+        }
+    }
+    Ok(want
         .into_iter()
-        .find(|(_, grpid)| chat_ref_hex(grpid).as_deref() == Some(want.as_str()))
-        .map(|(id, _)| id))
+        .filter_map(|h| by_hash.get(&h).copied().map(|id| (h, id)))
+        .collect())
 }
 
 """,
@@ -22981,15 +23229,17 @@ pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option
     dict(
         id="#1161 get_chat_ref + find_chat_by_ref (jsonrpc api.rs)",
         file="core/deltachat-jsonrpc/src/api.rs",
-        applied="async fn find_chat_by_ref(",
-        anchor="""            message::find_message_by_ref(&ctx, ChatId::new(chat_id), &ref_hex)
-                .await?
-                .map(|id| id.to_u32()),
+        applied=r"""    /// Velta #1161: bare 8 hex reference of a group chat for "#C<8hex>" group""",
+        anchor=r""" id.to_u32()),
         )
     }
-""",
-        where="after",
-        text="""
+
+    /// Returns additional information for single message.""",
+        where=r"""replace""",
+        text=r""" id.to_u32()),
+        )
+    }
+
     /// Velta #1161: bare 8 hex reference of a group chat for "#C<8hex>" group
     /// mentions, or `null` for a missing/blocked/non-group chat.
     async fn get_chat_ref(&self, account_id: u32, chat_id: u32) -> Result<Option<String>> {
@@ -23005,6 +23255,34 @@ pub async fn find_chat_by_ref(context: &Context, ref_hex: &str) -> Result<Option
         Ok(chat::find_chat_by_ref(&ctx, &ref_hex)
             .await?
             .map(|id| id.to_u32()))
+    }
+
+    /// Velta #1161 batch: resolves up to 256 group refs in one call, hashing each
+    /// group `grpid` once instead of per ref. Returns `{ "<8 lowercase hex>": chat_id }`
+    /// for found non-blocked groups only (same oldest-id tie-break as find_chat_by_ref).
+    async fn find_chats_by_refs(
+        &self,
+        account_id: u32,
+        refs: Vec<String>,
+    ) -> Result<HashMap<String, u32>> {
+        let ctx = self.get_context(account_id).await?;
+        let refs: Vec<String> = refs.into_iter().take(256).collect();
+        let found = chat::find_chats_by_refs(&ctx, &refs).await?;
+        Ok(found.into_iter().map(|(h, id)| (h, id.to_u32())).collect())
+    }
+
+    /// Returns additional information for single message.
+    /// Full DB plain text of one message for Edit prefill, or `null` when missing
+    /// or HTML-modified (`mime_modified`). Fetched on demand for `textTruncated`
+    /// rows so history pages never duplicate long bodies in every `MessageObject`.
+    async fn get_message_full_text(
+        &self,
+        account_id: u32,
+        message_id: u32,
+    ) -> Result<Option<String>> {
+        let ctx = self.get_context(account_id).await?;
+        let msg = Message::load_from_db_optional(&ctx, MsgId::new(message_id)).await?;
+        Ok(msg.and_then(|m| m.editable_full_text().map(str::to_owned)))
     }
 """,
     ),

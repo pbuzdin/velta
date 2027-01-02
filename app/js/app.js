@@ -9664,7 +9664,7 @@ async function boot() {
     // it through chatlist-changed / chatlist-item-changed below — the core
     // emits them alongside every IncomingMsg/MsgsChanged/MsgsNoticed. Other
     // cores (mock) keep the full refresh on the coarse events.
-    core.addEventListener("chatlist-changed", () => scheduleChatListUpdate({ order: true }));
+    core.addEventListener("chatlist-changed", () => { scheduleChatListUpdate({ order: true }); chatView?.invalidateChatRefs?.(); });
     core.addEventListener("chatlist-item-changed", ev => scheduleChatListUpdate({ chatId: ev?.detail?.chatId || 0 }));
     // New mail may bring placeholder attachments over the download limit —
     // the #478 queue drains them newest-chat-first (5s debounce, coalesced).
