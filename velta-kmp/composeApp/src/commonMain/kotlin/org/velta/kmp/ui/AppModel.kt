@@ -4135,7 +4135,10 @@ class AppModel(
     private fun saveRelayPoolState(id: Long, st: RelayPoolState) {
         relayPoolAccountId = id
         relayPoolState = st
-        platform.setPref("$RELAY_POOL_PREF_PREFIX$id", serializeRelayPoolState(st))
+        val key = "$RELAY_POOL_PREF_PREFIX$id"
+        val raw = serializeRelayPoolState(st)
+        // Skip pref write when serialized JSON is unchanged.
+        if (platform.pref(key) != raw) platform.setPref(key, raw)
     }
 
     private suspend fun applyRelayPoolActions(veltaCore: VeltaCore, id: Long, actions: List<RelayPoolAction>) {
@@ -4358,7 +4361,18 @@ class AppModel(
         scope.launch {
             try {
                 veltaCore.setSendRelay(id, addr)
-                if (accountId == id) showToast(L.t("Sending via {addr}").replace("{addr}", addr))
+                if (accountId == id) {
+                    // Clear pool disable on the chosen sender and re-sync pool.
+                    val obs = relays.map {
+                        RelayObservation(
+                            it.addr,
+                            if (it.addr.equals(addr, ignoreCase = true)) true else it.enabled,
+                            sending = it.sending || it.addr.equals(addr, ignoreCase = true),
+                        )
+                    }
+                    saveRelayPoolState(id, manualToggle(loadRelayPoolState(id), addr, true, obs, wallClockMillis()).state)
+                    showToast(L.t("Sending via {addr}").replace("{addr}", addr))
+                }
             } catch (t: Throwable) {
                 if (accountId == id) showToast(t.message ?: t.toString(), 4000)
             }

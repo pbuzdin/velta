@@ -446,6 +446,7 @@ export class MockCore extends EventTarget {
   async setSendRelay(addr) {
     const domain = String(addr).includes("@") ? addr.split("@")[1] : addr;
     if (!this.relayDomains.includes(domain)) throw new Error("unknown relay");
+    this.pausedRelays = this.pausedRelays.filter(d => d !== domain);
     this.relayDomains = [domain, ...this.relayDomains.filter(d => d !== domain)];
     this.account.addr = `you@${domain}`;
     this.account.relay = domain;

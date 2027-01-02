@@ -1162,7 +1162,12 @@ function saveRelayPoolState(st) {
   relayPoolState = st;
   const id = core.accountId ?? "default";
   relayPoolAccountId = id;
-  try { localStorage.setItem(relayPoolStorageKey(id), serializeRelayPoolState(st)); } catch { /* quota/private mode */ }
+  try {
+    const key = relayPoolStorageKey(id);
+    const raw = serializeRelayPoolState(st);
+    // Skip localStorage write when serialized state is unchanged.
+    if (localStorage.getItem(key) !== raw) localStorage.setItem(key, raw);
+  } catch { /* quota/private mode */ }
 }
 
 async function applyRelayPoolActions(actions) {
@@ -1174,15 +1179,15 @@ async function applyRelayPoolActions(actions) {
   }
 }
 
-async function syncRelayPool(parsedSegs = null) {
+async function syncRelayPool(parsedSegs = null, known = null) {
   if (relayPoolBusy || core.backend?.kind === "mock") return;
   if (!core.listTransports || !core.listTransportStates || !core.setTransportEnabled) return;
   const epoch = core.accountEpoch;
   relayPoolBusy = true;
   try {
     const [transports, states, rawCoreKarma] = await Promise.all([
-      core.listTransports(),
-      core.listTransportStates().catch(() => []),
+      Array.isArray(known?.transports) ? Promise.resolve(known.transports) : core.listTransports(),
+      Array.isArray(known?.states) ? Promise.resolve(known.states) : core.listTransportStates().catch(() => []),
       core.getConfig ? core.getConfig("ui.velta.karma").catch(() => null) : Promise.resolve(null),
     ]);
     if (!accountIsCurrent(epoch) || !Array.isArray(transports) || !transports.length) return;
@@ -8692,7 +8697,7 @@ async function openRelaysModal() {
   // The checkbox mirrors core Config::Autorelay ("1" = on, null/"0" = off).
   const poolEl = body.querySelector("[data-smart-pool]");
   if (poolEl) {
-    poolEl.checked = loadRelayPoolState().enabled !== false;
+    poolEl.checked = loadRelayPoolState().enabled === true;
     poolEl.addEventListener("change", async () => {
       const nextSt = { ...loadRelayPoolState(), enabled: poolEl.checked };
       saveRelayPoolState(nextSt);
@@ -8964,6 +8969,11 @@ async function openRelaysModal() {
         if (!ok || !accountIsCurrent(epoch)) return;
         try {
           await core.setSendRelay(tr.addr);
+          // Clear any pool-side disable/marks on the new sender and sync pool
+          // immediately so pool and sender never disagree.
+          const pinObs = transports.map(x => ({ addr: x.addr, enabled: x.addr === tr.addr ? true : stateByAddr.get(x.addr) !== false }));
+          saveRelayPoolState(manualToggle(loadRelayPoolState(), tr.addr, true, pinObs, Date.now()).state);
+          await syncRelayPool();
           toast(t("Sending via {addr}", { addr: tr.addr }));
           state.account = await core.getAccount();
           rebuildDrawer();
