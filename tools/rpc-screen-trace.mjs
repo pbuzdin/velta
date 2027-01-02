@@ -2,12 +2,12 @@
 //
 // Drives the REAL JsonRpcCore public methods (app/js/rpc-core.js) over a fake
 // transport and answers from a scripted fake core in two modes:
-//   "new" — implements the #799 aggregate paging methods
-//           get_chatlist_page / get_chat_history_page;
-//   "old" — answers those two with JSON-RPC error -32601 "Method not found",
+//   "new" — implements get_chatlist_all and the #799 get_chat_history_page
+//           aggregate method;
+//   "old" — answers those with JSON-RPC error -32601 "Method not found",
 //           so the client takes its get_chatlist_entries +
 //           get_chatlist_items_by_entries / get_message_ids + get_messages
-//           fallbacks (rpc-core.js:1770, 1944).
+//           fallbacks (rpc-core.js getChatList / getMessages).
 // The failed probe itself is a round trip, so old-mode counts include it.
 //
 // Scenarios follow the real call sites:
@@ -202,9 +202,6 @@ function makeMessageWorld(count, chatId = CHAT) {
 
 /* ---------------- scripted fake core ---------------- */
 
-// Matches core CHATLIST_FIRST_SCREEN in api/types/chat_list.rs.
-const CHATLIST_FIRST_SCREEN = 50;
-
 function makeHandlers(mode, world) {
   const old = mode === "old";
   const h = {
@@ -219,13 +216,11 @@ function makeHandlers(mode, world) {
       Object.fromEntries(ids.map(id => [String(id), world.items[String(id)]])),
   };
   if (world.kind === "chats") {
-    // get_chatlist_page(account_id, list_flags, query, contact_id)
-    // returns all ordered ids plus only the first-screen items hydrated.
-    h.get_chatlist_page = () => {
+    // get_chatlist_all(account_id, list_flags, query, contact_id)
+    // returns all ordered ids and hydrates every item in one response.
+    h.get_chatlist_all = () => {
       if (old) throw NOT_FOUND;
-      const firstIds = world.order.slice(0, CHATLIST_FIRST_SCREEN);
-      const items = Object.fromEntries(firstIds.map(id => [String(id), world.items[String(id)]]));
-      return { ids: world.order, items };
+      return { ids: world.order, items: world.items };
     };
   } else {
     h.get_first_unread_message_of_chat = ([accountId, chatId]) => world.firstUnread;
@@ -428,7 +423,7 @@ async function main() {
       });
     }
   }
-  console.log("RPC screen trace — real JsonRpcCore over a scripted fake core (issue #799)");
+  console.log("RPC screen trace — real JsonRpcCore over a scripted fake core (issue #799 + get_chatlist_all)");
   console.log(`node ${process.version}; new = paging ops implemented; old = -32601 fallback (failed probe counted)`);
   console.table(rows);
 }

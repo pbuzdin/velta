@@ -1,6 +1,9 @@
 #!/usr/bin/env bash
-# Runs cargo-audit on the shipped lockfiles, ignoring only the advisories
-# listed in tools/audit-allowlist.txt (#55). Fails on anything new.
+# Runs cargo-audit on the shipped shell/CLI lockfiles, ignoring only the
+# advisories listed in tools/audit-allowlist.txt (#55). Fails on anything new.
+# tools/audit-allowlist.txt is kept in sync with core/deny.toml [advisories].ignore
+# by tests/cargo-audit-allowlist.test.mjs (core/Cargo.lock is checked by
+# cargo-deny on velta-core).
 set -euo pipefail
 root=$(cd "$(dirname "$0")/.." && pwd)
 args=()

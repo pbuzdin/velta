@@ -28,6 +28,7 @@ import { join, relative, resolve } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createHash } from 'node:crypto'
 import { brotliCompressSync, constants as zlibConstants, gzipSync } from 'node:zlib'
+import { installLockedEsbuild } from './locked-esbuild.mjs'
 
 const args = process.argv.slice(2)
 const flag = (name) => {
@@ -199,11 +200,10 @@ async function loadEsbuild() {
   const cache = join(repoRoot, 'build', 'pwa-esbuild')
   const cached = createRequire(join(cache, 'package.json'))
   try { return cached('esbuild') } catch {}
-  console.log('esbuild not in velta-app/node_modules - installing esbuild@' + version + ' into ' + cache)
+  console.log('esbuild not in velta-app/node_modules - fetching integrity-locked esbuild@' + version + ' into ' + cache)
   mkdirSync(cache, { recursive: true })
   try {
-    execFileSync('npm', ['install', '--prefix', cache, '--no-fund', '--no-audit', '--no-save', '--no-package-lock', 'esbuild@' + version], { stdio: 'inherit' })
-    return cached('esbuild')
+    return await installLockedEsbuild({ lock, version, cacheDir: cache })
   } catch (e) {
     console.error('FAIL: could not load or install esbuild (' + e.message + '); run: npm ci --prefix velta-app')
     process.exit(2)

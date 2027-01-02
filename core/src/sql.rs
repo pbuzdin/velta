@@ -202,6 +202,15 @@ impl Sql {
                 conn.execute("DETACH DATABASE backup", [])
                     .context("failed to detach backup database"),
             )?;
+            // Velta patch (#1183): VACUUM (RESET_DATABASE) + sqlcipher_export run on
+            // one pooled connection and can reset/collide schema_version cookies;
+            // other pooled connections may then keep a stale schema cache where
+            // virtual tables such as msgs_velta_search_fts are not connected.
+            // Change the cookie outside a transaction so every pooled connection
+            // reloads its schema on next use. Done here, only after an import,
+            // instead of on every migrations::run.
+            let cur: i64 = conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+            conn.pragma_update(None, "schema_version", cur.wrapping_add(1))?;
             Ok(())
         })
         .await

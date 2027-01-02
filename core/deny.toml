@@ -12,12 +12,6 @@ ignore = [
     # <https://rustsec.org/advisories/RUSTSEC-2023-0071>
     "RUSTSEC-2023-0071",
 
-    # Minor issue in curve25519-dalek with AVX-512 backend.
-    # <https://rustsec.org/advisories/RUSTSEC-2026-0620>
-    # curve25519-dalek is a transitive dependency of rPGP.
-    # rPGP also ignores this advisory: <https://github.com/rpgp/rpgp/pull/923>
-    "RUSTSEC-2026-0620",
-
     # Unmaintained chrono
     # <https://github.com/chatmail/async-imap/issues/165>
     "RUSTSEC-2026-0543",
@@ -31,10 +25,19 @@ ignore = [
     # cargo-deny 0.22 error[patched] (fails under -Dwarnings) already breaks CI
     # once a fix becomes available within a dependency's semver range.
 
-    # rustls-webpki 0.102.8: iroh 0.35.0 and iroh-relay 0.35.0 pin ^0.102.
-    # 0049/0098/0099/0382 fixed only in >=0.103.10 / >=0.103.12 / >=0.103.16
-    # (no 0.102.x releases). rustls 0.23 uses a separate webpki 0.103.16 which
-    # is already patched. Drop once iroh moves to webpki >=0.103.16 (or 0.102 backport).
+    # rustls-webpki 0.102.8 is a DIRECT dependency of iroh 0.35.0 and iroh-relay
+    # 0.35.0 (their direct TLS endpoint/relay certificate verification), not only
+    # of rustls. rustls 0.23 uses a separate, patched webpki 0.103.16, which does
+    # NOT patch iroh's direct 0.102.8 calls. Both pin ^0.102; none of 0049/0098/0099/
+    # 0382 has a 0.102.x fix. Reachability on iroh's 0.102.8 path:
+    # - 0049 (CRL parse allocation DoS): CRLs are not configured/parsed -> unreachable.
+    # - 0098 (URI name constraints): webpki has no URI name assertion API and rejects
+    #   URI constraints; also requires misissuance after signature check -> unreachable.
+    # - 0099 (wildcard subtree name constraints): requires misissuance plus a
+    #   name-constrained intermediate CA (public roots do not chain through one here).
+    # - 0382 (accepts distrusted intermediates): certificate-verification logic bug,
+    #   NOT ruled out by config; masked only until the iroh upgrade moves iroh off
+    #   ^0.102 (tracked in #55). Drop all four on that bump.
     # <https://rustsec.org/advisories/RUSTSEC-2026-0049>
     # <https://rustsec.org/advisories/RUSTSEC-2026-0098>
     # <https://rustsec.org/advisories/RUSTSEC-2026-0099>
