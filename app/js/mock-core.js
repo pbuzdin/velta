@@ -889,6 +889,16 @@ export class MockCore extends EventTarget {
     return { messages: slice, hasMore: start > 0, hasNewer: end < c.messages.length };
   }
 
+  // Demo twin of rpc-core.getChatStorageBytes (#1011 core aggregate RPC):
+  // sum of stored attachment fileSize bytes in this chat.
+  async getChatStorageBytes(chatId, _opts = {}) {
+    const c = this.chats.find(x => x.id === chatId);
+    if (!c) return 0;
+    let total = 0;
+    for (const m of c.messages) total += m.fileSize || 0;
+    return total;
+  }
+
   // Demo twin of rpc-core.getChatMedia (core viewtype names in, ids out,
   // oldest first like the core).
   async getChatMedia(chatId, types = []) {

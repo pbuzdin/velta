@@ -44,6 +44,7 @@ import { mutedChatAllows, mentionInMutedOn } from "./notify-policy.js";
 import { buildAvatarSvg, setFingerprintSource, fingerprintFor, fingerprintFromVcard, fingerprintGroups, cachedFingerprintIsDerived, relayAddresses } from "./avatar.js";
 import { ChatView, setAvatarProfileOpener, saveAttachmentFile, openAttachmentFile, syncChatViewState } from "./chat-view.js";
 import { mediaSectionsHtml, mountChatMedia } from "./chat-media.js";
+import { getChatStorageSize, invalidateChatStorageSize } from "./chat-storage-size.js";
 import { initCalls } from "./calls.js";
 import { callAllowedForChat, callAllowedForChatId } from "./call-policy.js";
 import { initWebxdc, openWebxdc, prefetchInfo, appIconUrl } from "./webxdc-manager.js";
@@ -4211,41 +4212,24 @@ async function showChatInfo(chat) {
     })();
     if (caps.canSetTimer) ephRow.addEventListener("click", () => openEphemeralDialog(chat, ephVal, epoch));
   }
-  // Storage row: sum attachment bytes across the whole chat (paged newest→
-  // oldest; text is negligible). Computed on sheet open — lazy by design,
-  // the core has no per-chat size API (see VENDORISSUES #10 sibling idea).
+  // Storage row: core aggregates attachment bytes in one get_chat_storage_bytes
+  // call (#1011); cached per account+chat until msgs-changed invalidates it.
   const storageVal = body.querySelector("[data-storage-val]");
   const runStorageSum = async () => {
     if (!storageVal) return;
     try {
-      let total = 0;
-      let beforeId = null;
-      let hasMore = true;
-      while (hasMore) {
-        // Sheet closed (or chat switched) → stop burning RPCs on a row
-        // nobody is watching.
-        if (!storageVal.isConnected || !accountIsCurrent(epoch)) return;
-        const pageAt = performance.now();
-        const page = await core.getMessages(chat.id, { beforeId, limit: 500 });
-        chatView?.noteOpenStat?.("storage", performance.now() - pageAt);
-        if (!storageVal.isConnected || !accountIsCurrent(epoch)) return;
-        const msgs = page.messages || [];
-        // fileSize (not the core's raw fileBytes): rpc-core._mapMessage
-        // renames it, and the row consumes mapped messages.
-        for (const m of msgs) total += m.fileSize || 0;
-        // Huge groups walk for a while — show the count-up instead of a
-        // frozen "…".
-        storageVal.textContent = formatBytes(total) + "…";
-        hasMore = !!page.hasMore && msgs.length > 0;
-        // Pages are oldest→newest: chain from the SMALLEST id. Chaining
-        // the last (newest) id re-returns the same window forever —
-        // that was the 73 GB double-count.
-        beforeId = msgs.length ? Math.min(...msgs.map(m => m.id)) : null;
-        if (beforeId == null) break;
-      }
+      const at = performance.now();
+      const total = await getChatStorageSize(core, chat.id, {
+        onProgress: (bytes) => {
+          if (storageVal.isConnected && accountIsCurrent(epoch)) storageVal.textContent = formatBytes(bytes) + "…";
+        },
+        isCurrent: () => storageVal.isConnected && accountIsCurrent(epoch),
+      });
+      chatView?.noteOpenStat?.("storage", performance.now() - at);
+      if (!storageVal.isConnected || !accountIsCurrent(epoch)) return;
       storageVal.textContent = formatBytes(total);
     } catch {
-      storageVal.textContent = "—";
+      if (storageVal.isConnected && accountIsCurrent(epoch)) storageVal.textContent = "—";
     }
   };
   if (storageVal) runStorageSum();
@@ -4275,7 +4259,8 @@ async function showChatInfo(chat) {
         toast(deleted ? (deleted === 1 ? t("1 message deleted") : t("Messages deleted: {n}", { n: deleted })) : t("Nothing older than that"));
         if (deleted) {
           // The open chat view refreshes itself via msgs-changed; the sheet
-          // reopens below and the Storage row recomputes.
+          // reopens below and the Storage row recomputes from fresh bytes.
+          invalidateChatStorageSize(chat.id, core.accountId);
           refreshChatList();
         }
       } catch (err) {
@@ -9689,7 +9674,10 @@ async function boot() {
     core.addEventListener("call-ended", ev => {
       recordCallEnded(ev?.detail?.chatId);
     });
-    core.addEventListener("msgs-changed", () => {
+    core.addEventListener("msgs-changed", (ev) => {
+      // Also fires on incoming mail, deletes and download-state changes; only
+      // the affected chat's cached storage byte count drops (0 = unknown scope).
+      invalidateChatStorageSize(ev?.detail?.chatId || 0, core.accountId);
       if (!incrementalChatList()) scheduleChatListRefresh();
       // Local chat (and any transport without push-to-view) relies on this to
       // pull new messages into the open chat without waiting for the 20s tick.
