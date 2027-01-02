@@ -43,6 +43,28 @@ test("#916/A3 rpc-shim hands the DEK to core in memory, never set_var", () => {
   }
 });
 
+test("CLI hands DEK to core in memory (no VELTA_DB_KEY env) and key prompt defaults to No", () => {
+  const cli = (p) => readFileSync(new URL(`../packages/velta-cli/${p}`, import.meta.url), "utf8");
+  const cc = cli("src/core_client.rs");
+  const start = cc.indexOf("fn install_core_key(");
+  assert.ok(start >= 0, "install_core_key exists");
+  const body = cc.slice(start, cc.indexOf("fn no_keyring_error(", start));
+  assert.match(body, /deltachat::accounts::set_velta_db_key\(core_key\)/);
+  assert.match(body, /remove_var\("VELTA_DB_KEY"\)/);
+  assert.doesNotMatch(body, /set_var\(/);
+
+  const tui = cli("src/tui.rs");
+  assert.doesNotMatch(tui, /env::var\("VELTA_DB_KEY"\)/, "TUI never reads VELTA_DB_KEY from env");
+  assert.match(tui, /session_key_hex_for_restart\(\)/);
+  assert.match(tui, /cmd\.env_remove\("VELTA_DB_KEY"\)/);
+
+  assert.match(cc, /\[y\/N\]:/);
+  assert.doesNotMatch(cc, /"" \| "y" \| "yes"/, "bare Enter no longer saves keyfile");
+  const readme = cli("README.md");
+  assert.match(readme, /\[y\/N\]:/);
+  assert.doesNotMatch(readme, /\[Y\/n\]/);
+});
+
 test("#1114 rpc-shim JNI entries never read VELTA_DB_KEY from env", () => {
   const shimLib = readFileSync(
     new URL("../velta-kmp/native/rpc-shim/src/lib.rs", import.meta.url),

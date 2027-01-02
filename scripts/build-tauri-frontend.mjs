@@ -63,20 +63,22 @@ const appBuild = await esbuild.build({
   logLevel: "warning",
 });
 
-// 2. Standalone ESM bundle for the WebCodecs video-compression worker
-//    (bundles ../vendor/mediabunny.js so new Worker(...) needs one fetch).
-await esbuild.build({
-  entryPoints: [join(appRoot, "js/video-compress-worker.js")],
-  bundle: true,
-  format: "esm",
-  splitting: false,
-  outfile: join(outDir, "js/video-compress-worker.js"),
-  target: TARGET,
-  minify: true,
-  sourcemap: true,
-  sourcesContent: false,
-  logLevel: "warning",
-});
+// 2. Standalone ESM bundles for module workers (video-compress inlines
+//    mediabunny; lufi-worker inlines sjcl) so new Worker(...) needs one fetch.
+for (const workerFile of ["video-compress-worker.js", "lufi-worker.js"]) {
+  await esbuild.build({
+    entryPoints: [join(appRoot, "js", workerFile)],
+    bundle: true,
+    format: "esm",
+    splitting: false,
+    outfile: join(outDir, "js", workerFile),
+    target: TARGET,
+    minify: true,
+    sourcemap: true,
+    sourcesContent: false,
+    logLevel: "warning",
+  });
+}
 
 // 3. Classic <head> scripts (non-module, run synchronously before first paint).
 await esbuild.build({

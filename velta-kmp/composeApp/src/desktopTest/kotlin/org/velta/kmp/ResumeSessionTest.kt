@@ -323,8 +323,9 @@ class ResumeSessionTest {
     fun chatListPageBatchLoadsRowsBeyondFirstScreen() = runBlocking {
         val item5 = """{"kind":"ChatListItem","id":5,"name":"Five","summaryText2":"x","lastUpdated":10,"freshMessageCounter":0}"""
         val item6 = """{"kind":"ChatListItem","id":6,"name":"Six","summaryText2":"y","lastUpdated":20,"freshMessageCounter":0}"""
-        val page = """{"ids":[6,5],"items":{"5":$item5}}"""
-        val batch = """{"6":$item6}"""
+        val item7 = """{"kind":"ChatListItem","id":7,"name":"Seven","summaryText2":"z","lastUpdated":30,"freshMessageCounter":0}"""
+        val page = """{"ids":[7,6,5],"items":{"5":$item5}}"""
+        val batch = """{"7":$item7,"6":$item6}"""
         val transport = ScriptedRpcTransport(
             CONNECT_CHAT_SCRIPT + mapOf(
                 "get_chatlist_page" to page,
@@ -340,13 +341,15 @@ class ResumeSessionTest {
         try {
             model.connect()
             withTimeout(10_000) {
-                while (model.chats.size < 2) yield()
+                while (model.chats.size < 3) yield()
             }
-            assertEquals(listOf(6L, 5L), model.chats.map { it.id })
-            assertEquals(listOf("Six", "Five"), model.chats.map { it.name })
+            assertEquals(listOf(7L, 6L, 5L), model.chats.map { it.id })
+            assertEquals(listOf("Seven", "Six", "Five"), model.chats.map { it.name })
+            // loadChats also launches loadArchivedChats which uses the same scripted page; assert
+            // every batch call loads all missing rows [7,6] together and never re-fetches item 5.
             val batchCalls = transport.requests.filter { "\"get_chatlist_items_by_entries\"" in it }
-            assertEquals(1, batchCalls.size)
-            assertTrue("[6]" in batchCalls.single())
+            assertTrue(batchCalls.isNotEmpty(), "expected batched load of missing rows")
+            assertTrue(batchCalls.all { "[7,6]" in it }, "batch calls must load [7,6] together: $batchCalls")
         } finally {
             scope.cancel()
         }

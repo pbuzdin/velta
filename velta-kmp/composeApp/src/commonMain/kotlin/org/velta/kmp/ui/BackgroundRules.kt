@@ -79,8 +79,9 @@ fun backgroundConnectionOn(raw: String?): Boolean = raw != "0"
 fun syncServiceRuns(backgroundConnection: Boolean, appLocked: Boolean, connected: Boolean): Boolean =
     backgroundConnection && !(appLocked && !connected)
 
-/** After a fetch the job lingers this long so the event loop can post the
- *  notifications before the system freezes the process again (stable 1.5 s). */
+/** After the last fetch pass the job lingers at most this long so the event
+ *  loop can post notifications before the system freezes the process again
+ *  (once per job, never per pass). */
 const val FETCH_NOTIFY_GRACE_MS = 1_500L
 
 /** Broadcasts that bring background delivery back without the UI (stable

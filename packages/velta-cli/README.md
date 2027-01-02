@@ -244,9 +244,10 @@ is created:
 - Otherwise, on a terminal: a masked prompt asks for a 64-hex key. Pressing
   Enter generates one. Unless this is `--desktop-profile`, the CLI then offers
   to save the key to the per-user key file
-  (`Save this key to ~/.config/velta/db.key (mode 0600, unencrypted on disk)? [Y/n]:`,
-  default yes). If it is saved, the CLI confirms it; if not (answered `n`, or
-  saving failed), a generated key is shown once and the CLI waits for Enter
+  (`Save this key to ~/.config/velta/db.key (mode 0600, unencrypted on disk)? [y/N]:`,
+  default no — bare Enter never saves an unencrypted key). If it is saved, the
+  CLI confirms it; if not (bare Enter, answered `n`, or saving failed), a
+  generated key is shown once and the CLI waits for Enter
   before the TUI starts, so it can be saved elsewhere.
 - Otherwise (`--no-prompt` or no terminal): the command stops with an error
   that explains how to pass a key.
@@ -549,9 +550,9 @@ A panic hook restores the terminal.
   not encrypted: it protects the databases about as well as an unencrypted
   SSH private key, which is fine on a single-user machine or one with full-disk
   encryption, and weak against theft of the raw disk or a backup. Key buffers are zeroized. An inherited
-  `VELTA_DB_KEY` is dropped; the CLI sets it inside its own process only after
-  it has the key, because that is the only way the core takes it (#178), and
-  before the async runtime starts. Profiles locked with an app-lock PIN keep
+  `VELTA_DB_KEY` is removed; the CLI hands the key to core in memory via
+  `set_velta_db_key` (#178) and never sets it in its process environment, so
+  it is absent from `/proc/<pid>/environ` and inherited child environments. Profiles locked with an app-lock PIN keep
   the key in a PIN wrap rather than the keyring; pass the key with
   `--db-key-stdin` for those. When the TUI restarts after an update, a key that
   came from `--db-key-stdin` is handed over through a pipe on the new process's

@@ -2032,5 +2032,8 @@
   "Open {app} settings": "Ouvrir les paramètres de {app}",
   "Couldn't open settings: ": "Impossible d’ouvrir les paramètres : ",
   "Couldn't open settings": "Impossible d’ouvrir les paramètres",
-  "Open phone's background settings": "Ouvrir les réglages d’arrière-plan du téléphone"
+  "Open phone's background settings": "Ouvrir les réglages d’arrière-plan du téléphone",
+  "Pick which profile joins the group. Your address and key are shared with the group during joining.": "Choisissez le profil qui rejoint le groupe. Votre adresse et votre clé sont partagées avec le groupe pendant l'adhésion.",
+  "Join as {addr}": "Rejoindre comme {addr}",
+  "Could not switch to the selected account": "Impossible de passer au profil choisi"
 }

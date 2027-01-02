@@ -123,6 +123,7 @@ class MainActivity : FragmentActivity() {
                 val out = appContext.contentResolver.openOutputStream(uri) ?: error("cannot write")
                 out.use { stream -> org.velta.kmp.ui.BlobUnseal.writeToStream(path, stream) }
             }.getOrElse { it.message ?: it.toString() }
+            if (err != null) runCatching { appContext.contentResolver.delete(uri, null, null) }
             done.complete(err)
         }.start()
     }

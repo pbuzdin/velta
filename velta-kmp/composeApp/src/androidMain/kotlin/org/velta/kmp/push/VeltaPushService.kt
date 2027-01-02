@@ -42,8 +42,9 @@ class VeltaPushService : PushService() {
 
     override fun onMessage(message: PushMessage, instance: String) {
         Log.d(TAG, "push received - waking the core")
-        // Settings › Push notifications "Last push".
-        AndroidPushBridge.prefs(this).edit().putLong(AndroidPushBridge.KEY_LAST_PUSH, System.currentTimeMillis()).apply()
+        // Do NOT stamp KEY_LAST_PUSH on receipt: a failed fetch would report
+        // success in Settings. PushFetchJob stamps it after a completed fetch
+        // (commit() before releasing job lock), like Tauri endWake.
         if (!PushFetchJob.schedule(applicationContext)) {
             Log.w(TAG, "push fetch job not scheduled")
         }
