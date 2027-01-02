@@ -2,17 +2,25 @@
 // at payload.veltaWidget. Velta draws it on the app card and, for a poll
 // vote or a checklist tick, sends the next widget through
 // send_webxdc_status_update. Each host-sent widget also carries an `action`
-// delta (`veltaWidget.action`: {aid, op, ...}) so folding updates by serial
-// merges concurrent actors' deltas instead of overwriting whole snapshots.
-// The payload is untrusted: plain text only, hard size caps. `mine` never
-// goes on the wire; own poll votes persist locally across reloads.
+// marker (`veltaWidget.action`: {aid, op, ...}); it is NEVER applied onto
+// confirmed state with its client-supplied `from` (core status-update rows
+// expose no sender id, so deltas are forgeable and replayable). Confirmed
+// state folds only sanitized snapshots by serial. Optimistic local `pending`
+// actions overlay our own unacked actions only and clear only when an
+// update matches our `aid` AND the full action payload. The widget is
+// labeled as Webxdc app content in a non-native frame because sender
+// attribution is not available. The payload is untrusted: plain text only,
+// hard size caps. `mine` never goes on the wire; own poll votes persist
+// locally across reloads.
 
 import { LruCache } from "./lru.js";
+import { t } from "./i18n.js";
 
 const LIMIT = { title: 80, label: 40, value: 24, score: 12, id: 24, options: 6, items: 8, rows: 6 };
 const KINDS = new Set(["poll", "checklist", "score", "total"]);
 const VOTES_KEY = "velta-webxdc-votes";
 const MAX_SAVED_VOTES = 200;
+const MAX_PENDING_PER_WIDGET = 64;
 
 const cache = new LruCache({ maxItems: 100, maxBytes: 2 * 1024 * 1024, sizeOf: (v) => JSON.stringify(v?.widget || {}).length * 2 });
 const votes = new Map(); // confirmed own poll option id per account:msg (also persisted locally)
@@ -23,7 +31,15 @@ const loads = new Map(); // account:msg -> Promise chain: serializes status-upda
 const coreWatchers = new WeakMap(); // core -> Set<WeakRef<host>> for one shared listener per core
 let votesLoaded = false;
 let epoch = 1;
-let aidSeq = 0;
+
+function randomAid() {
+  if (globalThis.crypto?.getRandomValues) {
+    const bytes = new Uint8Array(8);
+    globalThis.crypto.getRandomValues(bytes);
+    return Array.from(bytes, (b) => b.toString(16).padStart(2, "0")).join("");
+  }
+  return `${Date.now().toString(36)}${Math.random().toString(36).slice(2, 10)}`;
+}
 
 export function widgetKey(accountId, msgId) {
   return `${accountId}:${msgId}`;
@@ -200,16 +216,25 @@ function actionOf(update) {
   return a && typeof a === "object" && !Array.isArray(a) ? a : null;
 }
 
-/** Fold one update: action deltas merge onto current state; plain snapshots replace it. */
+/**
+ * Fold one update into confirmed state: only the sanitized snapshot, never
+ * the client-supplied `action.from` delta. Without core sender attribution a
+ * delta can claim arbitrary `from`/`to` or be replayed to fabricate counts.
+ */
 function foldWidgetUpdate(widget, update) {
   const parsed = parseWidget(update);
-  if (!parsed) return widget || null;
-  const a = actionOf(update);
-  if (widget && a) {
-    const applied = applyDeltaAction(widget, a);
-    if (applied) return { ...applied.widget, title: parsed.title || applied.widget.title };
+  return parsed || widget || null;
+}
+
+function sameWireAction(a, p) {
+  if (!a || !p || a.op !== p.op) return false;
+  if (p.op === "vote") {
+    return (a.from ?? null) === (p.from ?? null) && (a.to ?? null) === (p.to ?? null);
   }
-  return parsed;
+  if (p.op === "toggle") {
+    return String(a.id ?? "") === String(p.id ?? "") && (a.done === true) === (p.done === true);
+  }
+  return false;
 }
 
 /** Fold updates in array (serial) order onto startWidget; always returns {widget, serial}. */
@@ -278,7 +303,9 @@ export function loadWidget(core, accountId, msgId, { refresh = false } = {}) {
       const byAid = new Map();
       for (const u of updates) {
         const a = actionOf(u);
-        if (typeof a?.aid === "string" && a.aid.length <= 64 && pm.has(a.aid)) byAid.set(a.aid, a);
+        if (typeof a?.aid !== "string" || a.aid.length > 64) continue;
+        const expected = pm.get(a.aid);
+        if (expected && sameWireAction(a, expected)) byAid.set(a.aid, a);
       }
       if (byAid.size) {
         let voteChanged = false;
@@ -313,7 +340,9 @@ export function sendWidgetAction(core, accountId, msgId, action, { interval = 10
   ensureVotesLoaded();
   const cur = foldPendingRaw(id);
   if (!cur) return Promise.resolve(false);
-  const aid = `${Date.now().toString(36)}-${(++aidSeq).toString(36)}`;
+  const existingPm = pending.get(id);
+  if (existingPm && existingPm.size >= MAX_PENDING_PER_WIDGET) return Promise.resolve(false);
+  const aid = randomAid();
   let wire = null;
   if (cur.widget.kind === "poll" && action?.op === "vote") {
     const optionId = String(action.id ?? "");
@@ -391,6 +420,8 @@ export function renderWidget(host, widget, onAction) {
   host.replaceChildren();
   if (!widget) { host.hidden = true; return; }
   host.hidden = false;
+  host.setAttribute("data-untrusted", "true");
+  host.append(line("webxdc-widget-source", t("Webxdc app")));
   if (widget.title) host.append(line("webxdc-widget-title", widget.title));
   if (widget.kind === "poll") {
     for (const option of widget.options) {
