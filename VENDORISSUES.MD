@@ -1244,6 +1244,21 @@ quilt 428 ops / 57 files.
 **Status: patched locally (quilt ops "#1177 ...", 2 ops, 1 newly quilted file `core/deltachat-rpc-server/src/main.rs`).** With `RUST_LOG=trace` the sidecar previously logged full incoming/outgoing JSON lines, leaking request params (backup passphrases, mail passwords, outgoing message text), response results and `error.message` strings. Trace lines now carry method name, `duration_ms`, `status` (`ok`/`error`/`server_message`) and numeric error `code` only. Id→(method, Instant) correlation map is `Mutex<HashMap>` capped at 10,000 entries with 64-char method names formatted `{:?}`; poisoned lock or non-object JSON skips trace logging without affecting RPCs. Envelope parse runs only under `log::log_enabled!(log::Level::Trace)`. Mirror PR in `pbuzdin/velta-core`. Tests run in the `rpc-server` test suite.
 quilt 477 ops / 64 files.
 
+## #1180 — encrypted backup detection across short reads (core/src/imex.rs, core/Cargo.toml, core/Cargo.lock)
+
+**Status: patched locally (quilt ops "#1180 ...", 9 ops, 3 files already in quilt).**
+`import_backup_stream` checked `ENCRYPTED_BACKUP_MAGIC` with a single
+`fill_buf()`, which may return fewer than 16 bytes on a network stream, so a
+short first read could treat an encrypted backup as a plaintext TAR and fail
+the restore. The prefix is now collected across reads (stopping at EOF for
+tiny or empty inputs), compared with the magic, and chained back in front of
+the reader. The two `key.fill(0)` wipes of the derived backup key now use
+`zeroize`, added as a direct dependency (already in `Cargo.lock`). Test:
+`test_encrypted_backup_detected_with_short_reads`. Because the new ops changed
+text inside two older ops, the #1179 imex.rs #4 marker is now the
+`BufReader::new(backup_file)` line and the #22 Cargo.lock hunk 1 marker drops
+its trailing `]`. Refs #1180.
+
 ## #1179 — fully encrypted backup including attachments (Refs #1179)
 
 **Status: patched locally (quilt ops "#1179 ...", 9 ops across 4 files — `imex.rs`, `Cargo.toml`, `Cargo.lock`, jsonrpc `api.rs`).** Adds `ImexMode::ExportEncryptedBackup = 13` and JSON-RPC `export_encrypted_backup` alongside unchanged `export_backup` (standard TAR default kept). Outer container is Argon2id (19 MiB, t=2, p=1) + AES-256-GCM with 64 KiB chunks, LAST flag and AAD binding header/index/flags over the standard inner SQLCipher backup TAR (inner DB encrypted with the same passphrase). Inner TAR is piped into encryption so plaintext tar/blobs never touch disk. `import_backup` auto-detects outer magic and both formats; first-chunk AEAD auth runs before inner import. Tauri desktop/Android export pane adds **Fully encrypt backup (database and attachments)** checkbox (default unchecked, hidden on PWA, empty passphrase blocked with toast); `app/js/core-watchdog.js` timeout list includes the new RPC. `mock-core.js`/`rpc-core.js` lockstep maintained per JSON-RPC rules. `docs/agents/security-model.md` updated. Mirror PR in `pbuzdin/velta-core`.

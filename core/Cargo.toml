@@ -38,6 +38,7 @@ codegen-units = 1
 strip = true
 
 [dependencies]
+zeroize = "1"
 deltachat_derive = { path = "./deltachat_derive" }
 deltachat-contact-tools = { workspace = true }
 format-flowed = { path = "./format-flowed" }
