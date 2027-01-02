@@ -2022,6 +2022,37 @@ export class JsonRpcCore extends EventTarget {
     return await this._call("get_chat_media", this.accountId, chatId, t1, t2, t3);
   }
 
+  // Stored attachment bytes of a chat (#1011): one core aggregation RPC
+  // instead of 500-message pages from the WebView. Falls back to paging on
+  // cores without get_chat_storage_bytes (e.g. older bundled sidecars).
+  async getChatStorageBytes(chatId, { onProgress = null, isCurrent = () => true } = {}) {
+    const { accountId, accountEpoch } = this;
+    if (!this._noChatStorageBytes) {
+      try {
+        const n = await this._call("get_chat_storage_bytes", accountId, chatId);
+        return Number(n) || 0;
+      } catch (error) {
+        const msg = String(error?.message || error);
+        if (!/method not found|-32601|unknown method|Unexpected RPC/i.test(msg)) throw error;
+        this._noChatStorageBytes = true;
+      }
+    }
+    let total = 0;
+    let beforeId = null;
+    let hasMore = true;
+    while (hasMore) {
+      if (!isCurrent() || !this._isCurrentAccount(accountEpoch)) break;
+      const page = await this.getMessages(chatId, { beforeId, limit: 500 });
+      const msgs = page.messages || [];
+      for (const m of msgs) total += m.fileSize || 0;
+      onProgress?.(total);
+      hasMore = !!page.hasMore && msgs.length > 0;
+      beforeId = msgs.length ? Math.min(...msgs.map(m => m.id)) : null;
+      if (beforeId == null) break;
+    }
+    return total;
+  }
+
   // ChatId of the 1:1 chat with the contact, or null when there is none.
   // Read-only — unlike get_by_contact_id it never creates the chat.
   async getChatIdByContactId(contactId) {
