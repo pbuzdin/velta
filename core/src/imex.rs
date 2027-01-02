@@ -2601,8 +2601,6 @@ mod tests {
         Ok(())
     }
 
-
-
     /// `AsyncRead` wrapper that yields at most 1-3 bytes per `poll_read`,
     /// like a network stream delivering short reads.
     struct ShortReadReader<R> {
@@ -2721,8 +2719,6 @@ mod tests {
         }
         Ok(())
     }
-
-
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn test_velta_staging_dir_in_profile_parent_and_cleans_stale() -> Result<()> {

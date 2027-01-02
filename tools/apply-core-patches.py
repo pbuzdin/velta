@@ -26009,14 +26009,14 @@ async fn commit_staged_backup(
         id="#1200 #1201 staging dir, encryption and blob move regression tests (imex.rs)",
         file=r"""core/src/imex.rs""",
         applied=r"""    async fn test_velta_staging_dir_in_profile_parent_and_cleans_stale() -> Result<()> {""",
-        anchor=r"""ring())
-        );
+        anchor=r"""await?);
+        }
         Ok(())
     }
 """,
         where="replace",
-        text=r"""ring())
-        );
+        text=r"""await?);
+        }
         Ok(())
     }
 
