@@ -59,6 +59,31 @@ test("webxdc screen has app bar with icon, name, Back and Close on both platform
   assert.ok(android.includes("PlatformBackHandler { model.closeWebxdc() }"));
 });
 
+test("KMP webxdc clears decrypted cache on close/lock and uses central index without per-asset RPC", () => {
+  const archiveKt = src(`${base}/jvmCommon/kotlin/org/velta/kmp/ui/WebxdcArchive.kt`);
+  const platform = src(`${base}/androidMain/kotlin/org/velta/kmp/CorePlatform.kt`);
+
+  assert.ok(!archiveKt.includes("import java.util.zip.ZipInputStream") && !archiveKt.includes("ZipInputStream("), "WebxdcArchive never scans via ZipInputStream");
+  assert.ok(archiveKt.includes("MAX_ENTRY_BYTES: Int = 32 * 1024 * 1024"), "per-entry cap matches core 32 MiB");
+  assert.ok(archiveKt.includes("fun index(archive: ByteArray): WebxdcIndex?"), "central directory index API");
+
+  assert.ok(android.includes("DisposableEffect("), "screen disposes cache via DisposableEffect");
+  assert.match(android, /onDispose \{ clearCachedWebxdcArchive\(\) \}/);
+  const release = blockFrom(android, "onRelease = {");
+  assert.ok(release.includes("clearCachedWebxdcArchive()"), "onRelease clears decrypted archive cache");
+
+  const stop = blockFrom(platform, "override fun stopRpcServer() {");
+  assert.ok(stop.includes("clearCachedWebxdcArchive()"), "core stop/lock clears decrypted webxdc cache");
+
+  const localFn = blockFrom(android, "private suspend fun localWebxdcBlob(");
+  assert.ok(!localFn.includes("manifestMinApi"), "naive manifest line parser removed");
+  assert.ok(!android.includes("fun manifestMinApi("), "manifestMinApi function deleted");
+  const warmIdx = localFn.indexOf("webxdcArchiveCache.fresh(acc, msgId)");
+  const msgRpcIdx = localFn.indexOf("core.messages(acc, listOf(msgId))");
+  assert.ok(warmIdx > 0 && msgRpcIdx > warmIdx, "warm cache path runs before get_message RPC");
+  assert.match(localFn, /name == "index\.html"\)[\s\S]{0,120}Entry\.Unsupported/, "index.html delegates to core get_webxdc_blob for min_api");
+});
+
 test("webxdc bubble renders app icon and manifest name instead of generic file card", () => {
   assert.ok(app.includes('"Webxdc" -> {\n                            val meta = model.webxdcMeta[message.id]'));
   const branch = blockFrom(app, '"Webxdc" -> {');

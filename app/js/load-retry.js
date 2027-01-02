@@ -59,7 +59,13 @@ export function withTimeout(promise, ms, label = "call") {
 // retry via retryImport on url with __velta_retry=<n> (callers pass an absolute
 // URL resolved against their own import.meta.url) for a fresh module-map key;
 // the PWA SW matches __velta_retry against the bare precache entry. Evaluation
-// errors are not retried.
+// errors are not retried — including TypeErrors thrown by module code itself.
+const IMPORT_FETCH_ERROR_RE = /failed to fetch dynamically imported module|error loading dynamically imported module|importing a module script failed/i;
+
+export function isDynamicImportFetchError(err) {
+  return err instanceof TypeError && IMPORT_FETCH_ERROR_RE.test(String(err?.message || ""));
+}
+
 export function importWithRetry(loadBare, url, { retries = 2, delayMs = 300, sleep, retryLoad } = {}) {
   const wait = sleep || ((ms) => new Promise((r) => setTimeout(r, ms)));
   const retryImport = retryLoad || ((spec) => import(spec));
@@ -71,7 +77,7 @@ export function importWithRetry(loadBare, url, { retries = 2, delayMs = 300, sle
       return retryImport(u.href);
     };
     return Promise.resolve().then(run).catch((err) => {
-      if (n >= retries || !(err instanceof TypeError)) throw err;
+      if (n >= retries || !isDynamicImportFetchError(err)) throw err;
       return wait(delayMs * (n + 1)).then(() => attempt(n + 1));
     });
   };

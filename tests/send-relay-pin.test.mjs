@@ -39,6 +39,7 @@ function fixture({ transports = ["a@one.example", "b@two.example"], configured =
         if (value === null) delete cfg[key]; else cfg[key] = value;
         return;
       case "list_transports": return list;
+      case "set_transport_enabled": return;
       case "list_transport_states": return states ? Object.entries(states).map(([addr, enabled]) => ({ addr, enabled })) : null;
       case "delete_transport": list = list.filter(t => t.addr !== params[1]); return;
       case "get_account_info": return { kind: "Configured" };
@@ -55,6 +56,16 @@ test("setSendRelay writes the ui pin and keeps configured_addr in sync on 2.63",
   await f.core.setSendRelay("b@two.example");
   assert.equal(f.cfg[SEND_TRANSPORT_KEY], "b@two.example");
   assert.equal(f.configuredAddr, "b@two.example");
+});
+
+test("setSendRelay unpauses the chosen relay via set_transport_enabled", async () => {
+  const f = fixture({ states: { "b@two.example": false } });
+  await f.core.setSendRelay("b@two.example");
+  const unpause = f.calls.find(c => c[0] === "set_transport_enabled");
+  assert.deepEqual(unpause, ["set_transport_enabled", A, "b@two.example", true]);
+  const orderIdx = f.calls.findIndex(c => c[0] === "set_config" && c[1] === SEND_TRANSPORT_KEY || (c[0] === "set_config" && c[2] === SEND_TRANSPORT_KEY));
+  const unpIdx = f.calls.indexOf(unpause);
+  assert.ok(orderIdx >= 0 && orderIdx < unpIdx, "pin written before unpause");
 });
 
 test("setSendRelay survives a core without configured_addr (#8711): only the pin is written", async () => {

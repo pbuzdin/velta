@@ -286,6 +286,34 @@ export function planPwaOnboarding({ configured, group } = {}) {
   return group ? "create-and-join" : "create";
 }
 
+/**
+ * Configured accounts eligible to join a group invite, deduped by id with
+ * their `isCurrent` flag from getAllAccounts. Pure reader: never switches.
+ */
+export function configuredPwaJoinAccounts(accounts) {
+  if (!Array.isArray(accounts)) return [];
+  const seen = new Set();
+  const out = [];
+  for (const a of accounts) {
+    if (!a || !a.configured) continue;
+    const id = Number(a.id);
+    if (!Number.isInteger(id) || id <= 0 || seen.has(id)) continue;
+    seen.add(id);
+    out.push({ id, addr: String(a.addr || ""), isCurrent: a.isCurrent === true });
+  }
+  return out;
+}
+
+/** Validate a modal "join:<id>" choice against configured accounts only. */
+export function parsePwaJoinAccountChoice(choice, accounts) {
+  if (typeof choice !== "string" || !choice.startsWith("join:")) return null;
+  const rawId = choice.slice(5);
+  if (!/^\d+$/.test(rawId)) return null;
+  const id = Number(rawId);
+  const found = configuredPwaJoinAccounts(accounts).find(a => a.id === id);
+  return found ? found.id : null;
+}
+
 export function clearPendingOnboarding(storage = sessionStorage) {
   try { storage.removeItem(PWA_ONBOARDING_KEY); } catch { /* storage unavailable */ }
 }

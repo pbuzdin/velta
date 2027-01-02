@@ -14,7 +14,6 @@ const LEAK_RE = /aeza|95\.181\.162\.170|\ba7\b|buro\\?\.dev/i;
 const POLICY_GREP_LINE = `git grep -nE "${LEAK_RE.source.slice(0, LEAK_RE.source.indexOf("|buro"))}"`;
 
 export function isAllowedRuleLine(file, text) {
-  if (file === "tests/privacy-sweep.test.mjs") return true;
   if (file === "tools/privacy-sweep.mjs" && text.includes("LEAK_RE =")) return true;
   if (file === "AGENTS.md" && text.trim().startsWith(POLICY_GREP_LINE)) return true;
   return false;
