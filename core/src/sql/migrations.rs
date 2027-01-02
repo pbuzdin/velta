@@ -2978,87 +2978,90 @@ CREATE TABLE smtp_failure (
         .await?;
     }
 
-    // Velta patch (#1183): trigram substring index for search_msgs inside the
-    // (SQLCipher-encrypted) database. No dbversion step, like #683 above.
-    // One-time transactional backfill guarded by a config marker AND presence
-    // of all FTS shadow tables (handles fresh, legacy, or partially copied
-    // databases; migrations also run after backup import).
+    // Velta patch (#1183, contentless-delete v2): trigram FTS index with
+    // `content=''` and `contentless_delete=1` so message text is NOT duplicated
+    // in an FTS `_content` shadow table while `INSERT OR REPLACE` and `DELETE`
+    // by rowid replace/remove index terms cleanly (supported since SQLite 3.43).
+    // Only visible (`hidden=0`) rows are indexed; triggers keep the index in
+    // sync on INSERT/UPDATE/DELETE and hidden changes.
     //
-    // Only visible (hidden=0) messages are indexed: search_msgs filters
-    // hidden=0 anyway. The insert trigger drops any stale row for the id
-    // (INSERT OR REPLACE) and indexes only visible rows; the update trigger
-    // also fires on hidden changes, so a message that becomes visible is
-    // indexed and one that becomes hidden is removed. Databases built with the
-    // earlier triggers (which indexed hidden rows too) get the triggers
-    // replaced in place, without a backfill; leftover hidden rows in the index
-    // are harmless because every indexed query filters m.hidden=0.
+    // `migrations::run` (account open) runs ONLY fast DDL here — never a
+    // whole-table backfill transaction. Completion is tracked by config key
+    // `velta_msgs_search_idx_v2` = '1'; until then a throttled keyset-chunked
+    // background task backfills outside the open transaction, and `search_msgs`
+    // uses the legacy LIKE scan so partial indexes never serve queries.
     let search_idx_ready: Option<String> = sql
         .query_get_value(
-            "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v1'
-             AND (SELECT COUNT(*) FROM sqlite_master WHERE name IN (
-                 'msgs_velta_search_fts', 'msgs_velta_search_fts_content',
-                 'msgs_velta_search_fts_data', 'msgs_velta_search_fts_idx',
+            "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v2' AND value='1'
+             AND (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (
+                 'msgs_velta_search_fts', 'msgs_velta_search_fts_data', 'msgs_velta_search_fts_idx',
                  'msgs_velta_search_fts_docsize', 'msgs_velta_search_fts_config'
-             )) = 6",
+             )) = 5
+             AND (SELECT COUNT(*) FROM sqlite_master WHERE name='msgs_velta_search_fts_content') = 0
+             AND (SELECT COUNT(*) FROM sqlite_master WHERE type='table'
+                  AND name='msgs_velta_search_fts' AND instr(sql, 'contentless_delete') > 0) = 1",
             (),
         )
         .await?;
-    const SEARCH_IDX_TRIGGERS: &str = "
-        DROP TRIGGER IF EXISTS msgs_velta_search_fts_ai;
-        DROP TRIGGER IF EXISTS msgs_velta_search_fts_ad;
-        DROP TRIGGER IF EXISTS msgs_velta_search_fts_au;
-        CREATE TRIGGER msgs_velta_search_fts_ai AFTER INSERT ON msgs BEGIN
-            DELETE FROM msgs_velta_search_fts WHERE rowid = new.id;
-            INSERT INTO msgs_velta_search_fts(rowid, txt)
-            SELECT new.id, IFNULL(new.txt_normalized, new.txt) WHERE new.hidden=0;
-        END;
-        CREATE TRIGGER msgs_velta_search_fts_ad AFTER DELETE ON msgs BEGIN
-            DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
-        END;
-        CREATE TRIGGER msgs_velta_search_fts_au
-        AFTER UPDATE OF txt, txt_normalized, hidden ON msgs BEGIN
-            DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
-            INSERT INTO msgs_velta_search_fts(rowid, txt)
-            SELECT new.id, IFNULL(new.txt_normalized, new.txt) WHERE new.hidden=0;
-        END;";
     if search_idx_ready.as_deref() != Some("1") {
-        sql.transaction(|transaction| {
-            transaction.execute_batch(&format!(
-                "DROP TRIGGER IF EXISTS msgs_velta_search_fts_ai;
-                 DROP TRIGGER IF EXISTS msgs_velta_search_fts_ad;
-                 DROP TRIGGER IF EXISTS msgs_velta_search_fts_au;
-                 DROP TABLE IF EXISTS msgs_velta_search_fts;
-                 DROP TABLE IF EXISTS msgs_velta_search_fts_content;
-                 DROP TABLE IF EXISTS msgs_velta_search_fts_data;
-                 DROP TABLE IF EXISTS msgs_velta_search_fts_idx;
-                 DROP TABLE IF EXISTS msgs_velta_search_fts_docsize;
-                 DROP TABLE IF EXISTS msgs_velta_search_fts_config;
-                 CREATE VIRTUAL TABLE msgs_velta_search_fts
-                     USING fts5(txt, tokenize='trigram case_sensitive 0');
-                 {SEARCH_IDX_TRIGGERS}
-                 INSERT INTO msgs_velta_search_fts(rowid, txt)
-                     SELECT id, IFNULL(txt_normalized, txt) FROM msgs WHERE hidden=0;
-                 INSERT OR REPLACE INTO config(keyname, value)
-                     VALUES ('velta_msgs_search_idx_v1', '1');"
-            ))?;
-            Ok(())
-        })
-        .await?;
-    } else {
-        let triggers_current: Option<bool> = sql
+        let v2_schema_present: Option<bool> = sql
             .query_get_value(
-                "SELECT instr(sql, 'hidden') > 0 FROM sqlite_master
-                 WHERE type='trigger' AND name='msgs_velta_search_fts_au'",
+                "SELECT (SELECT COUNT(*) FROM sqlite_master WHERE type='table' AND name IN (
+                     'msgs_velta_search_fts', 'msgs_velta_search_fts_data', 'msgs_velta_search_fts_idx',
+                     'msgs_velta_search_fts_docsize', 'msgs_velta_search_fts_config'
+                 )) = 5
+                 AND (SELECT COUNT(*) FROM sqlite_master WHERE type='table'
+                      AND name='msgs_velta_search_fts' AND instr(sql, 'contentless_delete') > 0) = 1
+                 AND (SELECT COUNT(*) FROM sqlite_master WHERE name='msgs_velta_search_fts_content') = 0",
                 (),
             )
             .await?;
-        if triggers_current != Some(true) {
+        if v2_schema_present != Some(true) {
+            // Legacy v1 default-content table (`_content` shadow) or missing/
+            // partial schema: replace table + triggers with fast DDL only.
             sql.transaction(|transaction| {
-                transaction.execute_batch(SEARCH_IDX_TRIGGERS)?;
+                transaction.execute_batch(
+                    "DROP TRIGGER IF EXISTS msgs_velta_search_fts_ai;
+                     DROP TRIGGER IF EXISTS msgs_velta_search_fts_ad;
+                     DROP TRIGGER IF EXISTS msgs_velta_search_fts_au;
+                     DROP TABLE IF EXISTS msgs_velta_search_fts;
+                     DROP TABLE IF EXISTS msgs_velta_search_fts_content;
+                     DROP TABLE IF EXISTS msgs_velta_search_fts_data;
+                     DROP TABLE IF EXISTS msgs_velta_search_fts_idx;
+                     DROP TABLE IF EXISTS msgs_velta_search_fts_docsize;
+                     DROP TABLE IF EXISTS msgs_velta_search_fts_config;",
+                )?;
+                transaction.execute_batch(&format!(
+                    "CREATE VIRTUAL TABLE msgs_velta_search_fts
+                         USING fts5(txt, content='', contentless_delete=1, tokenize='trigram case_sensitive 0');
+                     {}
+                     DELETE FROM config WHERE keyname IN (
+                         'velta_msgs_search_idx_v1', 'velta_msgs_search_idx_v2', 'velta_msgs_search_idx_v2_pos'
+                     );",
+                    SEARCH_IDX_TRIGGERS
+                ))?;
                 Ok(())
             })
             .await?;
+        } else {
+            // Partial v2 backfill from an earlier open: keep table data, just
+            // ensure v2 hidden-aware triggers are installed.
+            let triggers_current: Option<bool> = sql
+                .query_get_value(
+                    "SELECT instr(sql, 'hidden') > 0 FROM sqlite_master
+                     WHERE type='trigger' AND name='msgs_velta_search_fts_au'",
+                    (),
+                )
+                .await?;
+            if triggers_current != Some(true) {
+                sql.transaction(|transaction| {
+                    transaction.execute_batch(SEARCH_IDX_TRIGGERS)?;
+                    Ok(())
+                })
+                .await?;
+            }
         }
+        context.spawn_search_index_backfill();
     }
     // The schema_version bump that makes every pooled connection reload its
     // schema after sql.import()'s VACUUM/sqlcipher_export now lives in
@@ -3079,6 +3082,123 @@ CREATE TABLE smtp_failure (
     info!(context, "Database version: v{new_version}.");
 
     Ok(recode_avatar)
+}
+
+const SEARCH_BACKFILL_CHUNK: i64 = 1000;
+static SEARCH_BACKFILL_LOCK: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
+
+const SEARCH_IDX_TRIGGERS: &str = "
+DROP TRIGGER IF EXISTS msgs_velta_search_fts_ai;
+DROP TRIGGER IF EXISTS msgs_velta_search_fts_ad;
+DROP TRIGGER IF EXISTS msgs_velta_search_fts_au;
+CREATE TRIGGER msgs_velta_search_fts_ai AFTER INSERT ON msgs BEGIN
+    DELETE FROM msgs_velta_search_fts WHERE rowid = new.id;
+    INSERT INTO msgs_velta_search_fts(rowid, txt)
+    SELECT new.id, IFNULL(new.txt_normalized, new.txt) WHERE new.hidden=0;
+END;
+CREATE TRIGGER msgs_velta_search_fts_ad AFTER DELETE ON msgs BEGIN
+    DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
+END;
+CREATE TRIGGER msgs_velta_search_fts_au
+AFTER UPDATE OF txt, txt_normalized, hidden ON msgs BEGIN
+    DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
+    INSERT INTO msgs_velta_search_fts(rowid, txt)
+    SELECT new.id, IFNULL(new.txt_normalized, new.txt) WHERE new.hidden=0;
+END;";
+
+impl Context {
+    /// Spawn a background keyset-chunked backfill of the v2 search index.
+    /// Concurrent spawns serialize on a process-wide async mutex and re-check
+    /// the completion marker inside `backfill_search_index` after locking.
+    pub(crate) fn spawn_search_index_backfill(&self) {
+        let context = self.clone();
+        tokio::spawn(async move {
+            if let Err(e) = context.backfill_search_index().await {
+                if context.sql.is_open().await {
+                    // Log without emitting an EventType::Warning into context
+                    // events (background maintenance must not break event sinks).
+                    eprintln!("velta: search index backfill failed: {e:#}");
+                }
+            }
+        });
+    }
+
+    /// Runs keyset-paginated `INSERT OR REPLACE` backfill chunks, each in its
+    /// own short transaction, yielding between chunks so account open / UI
+    /// queries never wait on one giant write transaction. `contentless_delete=1`
+    /// makes `INSERT OR REPLACE` atomically replace any existing index entry for
+    /// that rowid, so retries and overlap with live triggers are idempotent.
+    /// Progress cursor saved per chunk; completion marker written atomically
+    /// with the final chunk. Never bumps `schema_version` (DML only).
+    pub(crate) async fn backfill_search_index(&self) -> Result<()> {
+        const DONE_KEY: &str = "velta_msgs_search_idx_v2";
+        const POS_KEY: &str = "velta_msgs_search_idx_v2_pos";
+        let _guard = SEARCH_BACKFILL_LOCK.lock().await;
+
+        let marker: Option<String> = self
+            .sql
+            .query_get_value("SELECT value FROM config WHERE keyname=?", (DONE_KEY,))
+            .await?;
+        if marker.as_deref() == Some("1") {
+            return Ok(());
+        }
+        let pos_str: Option<String> = self
+            .sql
+            .query_get_value("SELECT value FROM config WHERE keyname=?", (POS_KEY,))
+            .await?;
+        let mut last_id: i64 = pos_str.and_then(|s| s.parse::<i64>().ok()).unwrap_or(0);
+
+        loop {
+            if !self.sql.is_open().await {
+                return Ok(());
+            }
+            let (next_last, done): (i64, bool) = self
+                .sql
+                .transaction(|t| {
+                    t.execute(
+                        "INSERT OR REPLACE INTO msgs_velta_search_fts(rowid, txt)
+                         SELECT id, IFNULL(txt_normalized, txt) FROM msgs
+                         WHERE hidden=0 AND id > ?1 ORDER BY id LIMIT ?2",
+                        rusqlite::params![last_id, SEARCH_BACKFILL_CHUNK],
+                    )?;
+                    let next_last: i64 = t.query_row(
+                        "SELECT COALESCE(MAX(id), ?1) FROM (SELECT id FROM msgs WHERE hidden=0 AND id > ?1 ORDER BY id LIMIT ?2)",
+                        rusqlite::params![last_id, SEARCH_BACKFILL_CHUNK],
+                        |r| r.get(0),
+                    )?;
+                    // Count selected ids via cursor check: done when fewer than
+                    // CHUNK rows were present beyond last_id.
+                    let cnt: i64 = t.query_row(
+                        "SELECT COUNT(*) FROM (SELECT id FROM msgs WHERE hidden=0 AND id > ?1 ORDER BY id LIMIT ?2)",
+                        rusqlite::params![last_id, SEARCH_BACKFILL_CHUNK],
+                        |r| r.get(0),
+                    )?;
+                    let done = cnt < SEARCH_BACKFILL_CHUNK;
+                    if done {
+                        t.execute(
+                            "INSERT OR REPLACE INTO config(keyname, value) VALUES (?1, '1')",
+                            rusqlite::params![DONE_KEY],
+                        )?;
+                        t.execute(
+                            "DELETE FROM config WHERE keyname=?1",
+                            rusqlite::params![POS_KEY],
+                        )?;
+                    } else {
+                        t.execute(
+                            "INSERT OR REPLACE INTO config(keyname, value) VALUES (?1, ?2)",
+                            rusqlite::params![POS_KEY, next_last.to_string()],
+                        )?;
+                    }
+                    Ok((next_last, done))
+                })
+                .await?;
+            if done {
+                return Ok(());
+            }
+            last_id = next_last;
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    }
 }
 
 #[cfg(test)]
