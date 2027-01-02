@@ -1,8 +1,9 @@
 // #331: wasm backup import/export without sqlcipher_export.
 // Headless Chromium, same harness as smoke-velta-wasm.mjs. No relay.
 // Checks: a passphrase is refused with a clear error; a SQLCipher-looking
-// payload is refused; a plaintext SQLite tar is imported without the
-// "no such function: sqlcipher_export" crash.
+// payload is refused; failed imports (future backup_version, DB without config
+// table) leave the prior live DB rows and open pool untouched; a plaintext
+// SQLite tar is attempted without the "no such function: sqlcipher_export" crash.
 import { createServer } from 'node:http'
 import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { extname, join, normalize } from 'node:path'
@@ -45,6 +46,30 @@ blob = base / "enc.sqlite"
 blob.write_bytes(os.urandom(64) + b"not-sqlite")
 with tarfile.open(enc, "w", format=tarfile.USTAR_FORMAT) as t:
     t.add(blob, arcname="dc_database_backup.sqlite")
+
+# Valid SQLite header but future backup_version and foreign displayname: must
+# fail version check in staging without touching live pool or live config.
+future_db = base / "future_inner.sqlite"
+fc = sqlite3.connect(future_db)
+fc.execute("CREATE TABLE config (keyname TEXT PRIMARY KEY, value TEXT)")
+fc.execute("INSERT INTO config VALUES ('backup_version', '999999')")
+fc.execute("INSERT INTO config VALUES ('displayname', 'Foreign Backup Name')")
+fc.commit()
+fc.close()
+fut = base / "future.tar"
+with tarfile.open(fut, "w", format=tarfile.USTAR_FORMAT) as t:
+    t.add(future_db, arcname="dc_database_backup.sqlite")
+
+# Valid SQLite header, no config table: fails staging queries after import.
+nocfg_db = base / "nocfg_inner.sqlite"
+nc = sqlite3.connect(nocfg_db)
+nc.execute("CREATE TABLE other_tbl (x TEXT)")
+nc.execute("INSERT INTO other_tbl VALUES ('x')")
+nc.commit()
+nc.close()
+nocfg = base / "nocfg.tar"
+with tarfile.open(nocfg, "w", format=tarfile.USTAR_FORMAT) as t:
+    t.add(nocfg_db, arcname="dc_database_backup.sqlite")
 print("ok")
 `
 const built = spawnSync('python3', ['-c', py], { encoding: 'utf8' })
@@ -54,6 +79,8 @@ if (built.status !== 0) {
 }
 const plainTar = await readFile(join(dir, 'plain.tar'))
 const encTar = await readFile(join(dir, 'encrypted.tar'))
+const futureTar = await readFile(join(dir, 'future.tar'))
+const nocfgTar = await readFile(join(dir, 'nocfg.tar'))
 
 const server = createServer(async (req, res) => {
   try {
@@ -93,7 +120,7 @@ try {
   if (bootErr) throw new Error(`boot failed: ${bootErr}`)
   console.log('core booted; running backup import cases…')
 
-  const result = await page.evaluate(async ({ plain, enc, rpcTimeoutMs }) => {
+  const result = await page.evaluate(async ({ plain, enc, future, nocfg, rpcTimeoutMs }) => {
     const rpcOnce = (method, params) => {
       let timer
       return Promise.race([
@@ -121,6 +148,40 @@ try {
     }
 
     const id = await rpc('add_account')
+    await rpc('set_config', [id, 'displayname', 'Live Original Name'])
+
+    writeTar('/backup/import/future.tar', future)
+    let futureErr
+    try {
+      await rpc('import_backup', [id, '/backup/import/future.tar', null])
+      futureErr = 'CALL_SUCCEEDED'
+    } catch (e) {
+      futureErr = collect(e)
+    }
+    // Also proves pool is still open and queryable after the failed import.
+    let futureLiveName
+    try {
+      futureLiveName = await rpc('get_config', [id, 'displayname'])
+    } catch (e) {
+      futureLiveName = 'READ_ERR:' + collect(e)
+    }
+
+    writeTar('/backup/import/nocfg.tar', nocfg)
+    let nocfgErr
+    try {
+      await rpc('import_backup', [id, '/backup/import/nocfg.tar', null])
+      nocfgErr = 'CALL_SUCCEEDED'
+    } catch (e) {
+      nocfgErr = collect(e)
+    }
+    let nocfgLiveName
+    try {
+      nocfgLiveName = await rpc('get_config', [id, 'displayname'])
+    } catch (e) {
+      nocfgLiveName = 'READ_ERR:' + collect(e)
+    }
+
+    await rpc('set_config', [id, 'displayname', null])
     writeTar('/backup/import/secret.tar', plain)
     let passphraseErr
     try {
@@ -156,8 +217,17 @@ try {
       exportErr = collect(e)
     }
 
-    return { passphraseErr, encryptedErr, plainOk, plainErr, exportErr }
-  }, { plain: plainTar.toString('base64'), enc: encTar.toString('base64'), rpcTimeoutMs: RPC_TIMEOUT_MS })
+    return {
+      passphraseErr, encryptedErr, plainOk, plainErr, exportErr,
+      futureErr, futureLiveName, nocfgErr, nocfgLiveName,
+    }
+  }, {
+    plain: plainTar.toString('base64'),
+    enc: encTar.toString('base64'),
+    future: futureTar.toString('base64'),
+    nocfg: nocfgTar.toString('base64'),
+    rpcTimeoutMs: RPC_TIMEOUT_MS,
+  })
 
   const bad = (name, msg, pred) => {
     if (!pred) {
@@ -173,6 +243,16 @@ try {
     result.passphraseErr,
     /Passphrase-protected backups are not supported in the browser/i.test(result.passphraseErr)
       && !/sqlcipher_export/i.test(result.passphraseErr),
+  )
+  bad(
+    'future backup_version import fails without replacing live DB (pool still open)',
+    `err=${result.futureErr} live=${result.futureLiveName}`,
+    result.futureErr !== 'CALL_SUCCEEDED' && result.futureLiveName === 'Live Original Name',
+  )
+  bad(
+    'post-import schema failure (no config table) leaves prior live DB and open pool',
+    `err=${result.nocfgErr} live=${result.nocfgLiveName}`,
+    result.nocfgErr !== 'CALL_SUCCEEDED' && result.nocfgLiveName === 'Live Original Name',
   )
   bad(
     'encrypted (non-SQLite) import is refused clearly',

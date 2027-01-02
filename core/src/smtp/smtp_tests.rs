@@ -2039,3 +2039,51 @@ async fn test_velta_failover_rerenders_from_for_next_relay() -> Result<()> {
     );
     Ok(())
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_velta_strict_pin_paused_uses_no_other_relay() -> Result<()> {
+    let t = TestContext::new().await;
+    transport::add_pseudo_transport(&t, "foo@example.net").await?;
+    transport::add_pseudo_transport(&t, "bar@example.net").await?;
+    transport::add_pseudo_transport(&t, "baz@example.net").await?;
+
+    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some("Foo@Example.net"))
+        .await?;
+    t.set_ui_config(super::VELTA_SEND_STRICT_KEY, Some("1"))
+        .await?;
+
+    let ids = |v: Vec<(u32, crate::transport::ConfiguredLoginParam)>| {
+        v.into_iter().map(|(id, _)| id).collect::<Vec<_>>()
+    };
+    let active_ids = ids(super::velta_send_candidates(&t).await?);
+    assert_eq!(active_ids.len(), 1);
+
+    // Pause the pinned relay: strict pin must not fall over to bar/baz.
+    transport::velta_set_transport_enabled(&t, "foo@example.net", false).await?;
+    assert!(super::velta_pinned_transport(&t).await?.is_none());
+    let paused_cands = super::velta_send_candidates(&t).await?;
+    assert!(
+        paused_cands.is_empty(),
+        "strict pin leaked paused pin into unpinned candidates: {paused_cands:?}"
+    );
+
+    let mut smtp = super::Smtp::new();
+    assert!(smtp.connect_configured(&t).await.is_err());
+    assert_eq!(
+        smtp.velta_connect_attempts, 0,
+        "strict pin with paused pin dialed other relays"
+    );
+
+    // Resume the pinned relay: it is the single candidate again.
+    transport::velta_set_transport_enabled(&t, "foo@example.net", true).await?;
+    assert_eq!(ids(super::velta_send_candidates(&t).await?), active_ids);
+
+    // A pin naming a removed transport is ignored, so strict is inert without a pin.
+    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, Some("gone@example.net"))
+        .await?;
+    assert_eq!(super::velta_send_candidates(&t).await?.len(), 3);
+    t.set_ui_config(super::VELTA_SEND_TRANSPORT_KEY, None)
+        .await?;
+    assert_eq!(super::velta_send_candidates(&t).await?.len(), 3);
+    Ok(())
+}

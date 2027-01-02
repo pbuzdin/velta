@@ -116,16 +116,80 @@ export function lufiDelayLabel(days) {
   return t("{n} days", { n: days });
 }
 
-// One slice → the text frame Lufi's server expects.
-export function encryptSlice(key, b64, { salt, iv }) {
-  return sjcl.encrypt(key, b64, { salt: bits(salt), iv: bits(iv) });
-}
-export function buildPartFrame(meta, encrypted) {
-  return `${JSON.stringify(meta)}XXMOJOXX${JSON.stringify(encrypted)}`;
-}
+// Pure frame codec lives in lufi-frame.js so the worker bundle pulls only sjcl.
+export { encryptSlice, buildPartFrame } from "./lufi-frame.js";
+import { encryptPartFrame } from "./lufi-frame.js";
 
 export class LufiCancelled extends Error {
   constructor() { super("Upload cancelled"); this.name = "LufiCancelled"; }
+}
+
+// Encrypt + serialize Lufi slices in a module worker so SJCL AES-CCM and the
+// 1 MB frame JSON never block the WebView main thread. Sequential slices only
+// need one worker. close() terminates it and is always called in finally.
+export function createLufiEncryptor({ signal, workerFactory = null } = {}) {
+  let worker = null;
+  let seq = 0;
+  let closed = false;
+  const pending = new Map();
+
+  const cleanup = () => {
+    closed = true;
+    signal?.removeEventListener("abort", onAbort);
+    try { worker?.terminate?.(); } catch {}
+  };
+  const failAll = (err) => {
+    if (closed) return;
+    const list = [...pending.values()];
+    pending.clear();
+    cleanup();
+    for (const p of list) p.reject(err);
+  };
+  const onAbort = () => failAll(new LufiCancelled());
+  signal?.addEventListener("abort", onAbort, { once: true });
+  if (signal?.aborted) onAbort();
+
+  const ensureWorker = () => {
+    if (worker || closed) return worker;
+    const make = workerFactory || (typeof Worker === "function"
+      ? () => new Worker(new URL("./lufi-worker.js", import.meta.url), { type: "module", name: "lufi-encrypt" })
+      : null);
+    if (!make) return null;
+    worker = make();
+    worker.onmessage = (e) => {
+      const m = e?.data || {};
+      const p = pending.get(m.id);
+      if (!p) return;
+      pending.delete(m.id);
+      if (m.ok) p.resolve(m.frame);
+      else p.reject(new Error(m.error || "lufi encrypt failed"));
+    };
+    worker.onerror = (e) => {
+      e?.preventDefault?.();
+      failAll(new Error("lufi worker: " + (e?.message || "failed")));
+    };
+    return worker;
+  };
+
+  return {
+    async encrypt({ key, b64, salt, iv, meta }) {
+      if (closed || signal?.aborted) throw new LufiCancelled();
+      const w = ensureWorker();
+      // No Worker global (node tests / non-browser host): inline fallback.
+      if (!w) return encryptPartFrame({ key, b64, salt, iv, meta });
+      const id = ++seq;
+      return new Promise((resolve, reject) => {
+        pending.set(id, { resolve, reject });
+        try {
+          w.postMessage({ type: "encrypt", id, key, b64, salt, iv, meta });
+        } catch (err) {
+          pending.delete(id);
+          reject(err);
+        }
+      });
+    },
+    close() { failAll(new LufiCancelled()); },
+  };
 }
 
 // Upload one file.
@@ -134,13 +198,14 @@ export class LufiCancelled extends Error {
 //   transport: {send(text) -> Promise<reply text>, close()}
 //   signal: AbortSignal (cancel); onProgress({part, parts, sentBytes, phase})
 // Resolves {short, token, key, url, deleteUrl, delay, createdAt, expiresAt}.
-export async function lufiUpload({ server, file, readSlice, transport, delay, delAtFirstView = false, signal, onProgress, rand }) {
+export async function lufiUpload({ server, file, readSlice, transport, delay, delAtFirstView = false, signal, onProgress, rand, encryptor = null, workerFactory = null }) {
   const key = genLufiKey(rand);
   const salt = randomBytes(8, rand);
   const parts = partCount(file.size);
   let short = null;
   let token = null;
   let last = null;
+  const workerEnc = encryptor || createLufiEncryptor({ signal, workerFactory });
   const cancelOnServer = async () => {
     if (!short || !token) return;
     try { await transport.send(`${JSON.stringify({ id: short, mod_token: token, cancel: true, i: 0 })}XXMOJOXXuseless`); } catch {}
@@ -150,14 +215,21 @@ export async function lufiUpload({ server, file, readSlice, transport, delay, de
       if (signal?.aborted) { await cancelOnServer(); throw new LufiCancelled(); }
       onProgress?.({ part: j, parts, sentBytes: Math.min(file.size, j * LUFI_SLICE), phase: "encrypt" });
       const b64 = await readSlice(j);
-      const enc = encryptSlice(key, b64, { salt, iv: randomBytes(16, rand) });
+      const iv = randomBytes(16, rand);
       const meta = {
         total: parts, part: j, size: file.size, name: file.name, type: file.type || "",
         delay, del_at_first_view: !!delAtFirstView, zipped: false, id: short, i: 0,
       };
+      let frame;
+      try {
+        frame = await workerEnc.encrypt({ key, b64, salt, iv, meta });
+      } catch (err) {
+        if (signal?.aborted) { await cancelOnServer(); throw new LufiCancelled(); }
+        throw err;
+      }
       if (signal?.aborted) { await cancelOnServer(); throw new LufiCancelled(); }
       onProgress?.({ part: j, parts, sentBytes: Math.min(file.size, j * LUFI_SLICE), phase: "send" });
-      const replyText = await transport.send(buildPartFrame(meta, enc));
+      const replyText = await transport.send(frame);
       let reply;
       try { reply = JSON.parse(replyText); } catch { throw new Error(t("Unexpected reply from the Lufi server")); }
       if (!reply || !reply.success) throw new Error(reply?.msg ? stripTagsToText(String(reply.msg)) : t(t("The Lufi server refused the upload")));
@@ -168,6 +240,7 @@ export async function lufiUpload({ server, file, readSlice, transport, delay, de
       onProgress?.({ part: j + 1, parts, sentBytes: Math.min(file.size, (j + 1) * LUFI_SLICE), phase: "sent" });
     }
   } finally {
+    try { workerEnc.close?.(); } catch {}
     try { await transport.close?.(); } catch {}
   }
   const days = Number(last?.delay ?? delay) || 0;

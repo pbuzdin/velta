@@ -9,7 +9,7 @@
 //! Progress is emitted from inside `fetch`. The callback must not wait on
 //! another Dash command: that worker is the one blocked in the fetch.
 
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -25,6 +25,7 @@ static DASH_LOCK: Mutex<()> = Mutex::new(());
 static DASH_WORKER: Mutex<Option<JoinHandle<()>>> = Mutex::new(None);
 static DASH_IN: Mutex<Option<mpsc::UnboundedSender<String>>> = Mutex::new(None);
 static DASH_STOP: std::sync::RwLock<Option<Arc<Notify>>> = std::sync::RwLock::new(None);
+static CACHE_DIR: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
 
 struct DashGuard;
 
@@ -38,7 +39,8 @@ impl Drop for DashGuard {
     }
 }
 
-pub fn start_dash(dir: String) -> i32 {
+pub fn start_dash(dir: String, cache_dir: String) -> i32 {
+    let _ = CACHE_DIR.set(PathBuf::from(cache_dir));
     // Read the in-memory session key per use: cleared between shim sessions.
     velta_xfer::set_attachment_key_provider(Box::new(|| {
         let raw = crate::session_db_key()?;
@@ -62,7 +64,10 @@ pub fn start_dash(dir: String) -> i32 {
     *DASH_STOP.write().expect("dash stop") = Some(stop.clone());
     *DASH_IN.lock().expect("dash in") = Some(tx);
     DASH_SERVING.store(true, Ordering::SeqCst);
-    match std::thread::Builder::new().name("velta-dash".into()).spawn(move || worker(dir, rx, stop)) {
+    match std::thread::Builder::new()
+        .name("velta-dash".into())
+        .spawn(move || worker(dir, rx, stop))
+    {
         Ok(handle) => {
             *DASH_WORKER.lock().expect("dash worker") = Some(handle);
             1
@@ -160,7 +165,12 @@ async fn dispatch(state: &Arc<XferState>, accounts: &Path, line: &str) -> Option
     })
 }
 
-async fn call(state: &Arc<XferState>, accounts: &Path, method: &str, params: &Value) -> Result<Value> {
+async fn call(
+    state: &Arc<XferState>,
+    accounts: &Path,
+    method: &str,
+    params: &Value,
+) -> Result<Value> {
     let state_dir = accounts.join("xfer");
     let incoming = accounts.join("xfer-in");
     match method {
@@ -169,7 +179,9 @@ async fn call(state: &Arc<XferState>, accounts: &Path, method: &str, params: &Va
             let relay = opt_str(params, 1);
             let name = opt_str(params, 2);
             let offer_path = validate_offer_path(accounts, Path::new(&path))?;
-            let x = velta_xfer::bounded(state.ensure_at(relay, state_dir)).await.map_err(|e| anyhow!(e))?;
+            let x = velta_xfer::bounded(state.ensure_at(relay, state_dir))
+                .await
+                .map_err(|e| anyhow!(e))?;
             x.sweep();
             let ticket = x
                 .offer(&offer_path, name.as_deref(), DEFAULT_TTL)
@@ -184,10 +196,14 @@ async fn call(state: &Arc<XferState>, accounts: &Path, method: &str, params: &Va
             let t = match Ticket::decode(&ticket) {
                 Ok(t) => t,
                 Err(e) => {
-                    return Ok(json!({ "error": format!("{e:#}"), "code": "bad-ticket", "email": true }));
+                    return Ok(
+                        json!({ "error": format!("{e:#}"), "code": "bad-ticket", "email": true }),
+                    );
                 }
             };
-            let x = velta_xfer::bounded(state.ensure_at(relay, state_dir)).await.map_err(|e| anyhow!(e))?;
+            let x = velta_xfer::bounded(state.ensure_at(relay, state_dir))
+                .await
+                .map_err(|e| anyhow!(e))?;
             let hash = t.hash.clone();
             let mut last = 0u64;
             let mut first = true;
@@ -201,20 +217,26 @@ async fn call(state: &Arc<XferState>, accounts: &Path, method: &str, params: &Va
                 .await;
             Ok(match res {
                 Ok(p) => json!({ "path": p.to_string_lossy() }),
-                Err(e) => json!({ "error": e.to_string(), "code": e.code(), "email": e.wants_email() }),
+                Err(e) => {
+                    json!({ "error": e.to_string(), "code": e.code(), "email": e.wants_email() })
+                }
             })
         }
         "xfer_withdraw" => {
             let hash = arg(params, 0);
             let relay = opt_str(params, 1);
-            let x = velta_xfer::bounded(state.running_or_start(relay, state_dir)).await.map_err(|e| anyhow!(e))?;
+            let x = velta_xfer::bounded(state.running_or_start(relay, state_dir))
+                .await
+                .map_err(|e| anyhow!(e))?;
             x.withdraw(&hash);
             Ok(Value::Null)
         }
         "xfer_status" => {
             let hashes = str_list(params, 0);
             let relay = opt_str(params, 1);
-            let x = velta_xfer::bounded(state.running_or_start(relay, state_dir)).await.map_err(|e| anyhow!(e))?;
+            let x = velta_xfer::bounded(state.running_or_start(relay, state_dir))
+                .await
+                .map_err(|e| anyhow!(e))?;
             let mut out = serde_json::Map::new();
             for h in hashes {
                 let v = x.status(&h).map(|o| {
@@ -234,21 +256,28 @@ async fn call(state: &Arc<XferState>, accounts: &Path, method: &str, params: &Va
             {
                 Ok(Ok(x)) => x,
                 Ok(Err(e)) => {
-                    return Ok(json!({ "ready": false, "relay": relay, "relayConnected": false, "error": e }));
+                    return Ok(
+                        json!({ "ready": false, "relay": relay, "relayConnected": false, "error": e }),
+                    );
                 }
                 Err(_) => {
-                    return Ok(json!({ "ready": false, "relay": relay, "relayConnected": false, "error": "timeout" }));
+                    return Ok(
+                        json!({ "ready": false, "relay": relay, "relayConnected": false, "error": "timeout" }),
+                    );
                 }
             };
             let (relay_url, relay_connected, direct) = x.connectivity().await;
-            Ok(json!({ "ready": true, "relay": relay_url, "relayConnected": relay_connected, "direct": direct }))
+            Ok(
+                json!({ "ready": true, "relay": relay_url, "relayConnected": relay_connected, "direct": direct }),
+            )
         }
         "xfer_file_size" => {
             let path = arg(params, 0);
-            let n = tokio::task::spawn_blocking(move || velta_xfer::plaintext_len(Path::new(&path)))
-                .await
-                .map_err(|e| anyhow!("{e}"))?
-                .map_err(|e| anyhow!(e))?;
+            let n =
+                tokio::task::spawn_blocking(move || velta_xfer::plaintext_len(Path::new(&path)))
+                    .await
+                    .map_err(|e| anyhow!("{e}"))?
+                    .map_err(|e| anyhow!(e))?;
             Ok(json!(n))
         }
         _ => Err(anyhow!("unknown method")),
@@ -256,18 +285,30 @@ async fn call(state: &Arc<XferState>, accounts: &Path, method: &str, params: &Va
 }
 
 fn arg(params: &Value, i: usize) -> String {
-    params.get(i).and_then(|v| v.as_str()).unwrap_or("").to_string()
+    params
+        .get(i)
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string()
 }
 
 fn opt_str(params: &Value, i: usize) -> Option<String> {
-    params.get(i).and_then(|v| v.as_str()).filter(|s| !s.is_empty()).map(|s| s.to_string())
+    params
+        .get(i)
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.is_empty())
+        .map(|s| s.to_string())
 }
 
 fn str_list(params: &Value, i: usize) -> Vec<String> {
     params
         .get(i)
         .and_then(|v| v.as_array())
-        .map(|a| a.iter().filter_map(|v| v.as_str().map(|s| s.to_string())).collect())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(|s| s.to_string()))
+                .collect()
+        })
         .unwrap_or_default()
 }
 
@@ -299,81 +340,237 @@ mod tests {
     }
 }
 
-/// Rejects private files inside `accounts/` (such as `dc.db`, `accounts.toml`,
-/// `xfer/identity.key`, or `p2p/`): inside `accounts/`, only files under a
-/// `*-blobs` directory, `xfer-in/`, or `xfer/out/` may be offered.
+/// Rejects private files inside `accounts/` and unpicked paths outside app
+/// media/staging scope. Mirrors Tauri `media_rel_allowed` + explicit staging:
+/// inside `accounts/` only media `-blobs` roots at known depth, `xfer-in/` or
+/// `xfer/out/`; inside app cacheDir only `attach-*`/`share-*` staged files in
+/// cache root or files directly in `edits/`. Everything else (`dc.db`,
+/// `accounts.toml`, `dbkey.wrap`, `shared_prefs`, unsealed scratch caches,
+/// unpicked sibling files, deep `a/b/-blobs` paths) is rejected.
 fn validate_offer_path(accounts: &Path, raw: &Path) -> Result<PathBuf> {
-    use std::path::Component;
     let canon = std::fs::canonicalize(raw).map_err(|e| anyhow!("path not usable: {e}"))?;
     if !canon.is_file() {
         return Err(anyhow!("path outside allowed scope"));
     }
     let acc_canon = std::fs::canonicalize(accounts).unwrap_or_else(|_| accounts.to_path_buf());
-    if let Ok(rel) = canon.strip_prefix(&acc_canon) {
+    let cache_canon = CACHE_DIR
+        .get()
+        .map(|p| std::fs::canonicalize(p).unwrap_or_else(|_| p.clone()));
+    if offer_path_in_scope(&acc_canon, cache_canon.as_deref(), &canon) {
+        Ok(canon)
+    } else {
+        Err(anyhow!("path outside allowed scope"))
+    }
+}
+
+fn is_acct_dir_name(s: &str) -> bool {
+    if !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit()) {
+        return true;
+    }
+    let b = s.as_bytes();
+    b.len() == 36
+        && b.iter().enumerate().all(|(i, c)| {
+            if matches!(i, 8 | 13 | 18 | 23) {
+                *c == b'-'
+            } else {
+                c.is_ascii_hexdigit()
+            }
+        })
+}
+
+fn is_blob_root_name(s: &str) -> bool {
+    s.len() > "-blobs".len() && s.ends_with("-blobs")
+}
+
+/// Pure scope decision on canonical paths (`canon` canonicalized regular file,
+/// `acc_canon`/`cache_canon` canonical roots). Pure so tests never race on
+/// global `OnceLock` state.
+fn offer_path_in_scope(acc_canon: &Path, cache_canon: Option<&Path>, canon: &Path) -> bool {
+    if let Ok(rel) = canon.strip_prefix(acc_canon) {
         let mut names: Vec<&str> = Vec::new();
         for c in rel.components() {
             match c {
                 Component::Normal(n) => match n.to_str() {
-                    Some(n) => names.push(n),
-                    None => return Err(anyhow!("path outside allowed scope")),
+                    Some(s) if !s.is_empty() => names.push(s),
+                    _ => return false,
                 },
-                _ => return Err(anyhow!("path outside allowed scope")),
+                _ => return false,
             }
         }
         let Some((_file, dirs)) = names.split_last() else {
-            return Err(anyhow!("path outside allowed scope"));
+            return false;
         };
-        let allowed = dirs.iter().enumerate().any(|(i, d)| {
-            d.ends_with("-blobs")
-                || (i == 0 && *d == "xfer-in")
-                || (i == 0 && *d == "xfer" && dirs.get(1) == Some(&"out"))
-        });
-        if !allowed {
-            return Err(anyhow!("path outside allowed scope"));
+        if dirs.is_empty() {
+            return false;
+        }
+        if dirs.first() == Some(&"xfer-in") {
+            return true;
+        }
+        if dirs.first() == Some(&"xfer") && dirs.get(1) == Some(&"out") {
+            return true;
+        }
+        if is_blob_root_name(dirs[0]) {
+            return true;
+        }
+        if dirs.len() >= 2 && is_acct_dir_name(dirs[0]) && is_blob_root_name(dirs[1]) {
+            return true;
+        }
+        if dirs.len() >= 3
+            && dirs[0] == "accounts"
+            && is_acct_dir_name(dirs[1])
+            && is_blob_root_name(dirs[2])
+        {
+            return true;
+        }
+        return false;
+    }
+
+    if let Some(cache) = cache_canon {
+        if let Ok(rel) = canon.strip_prefix(cache) {
+            let mut names: Vec<&str> = Vec::new();
+            for c in rel.components() {
+                match c {
+                    Component::Normal(n) => match n.to_str() {
+                        Some(s) if !s.is_empty() => names.push(s),
+                        _ => return false,
+                    },
+                    _ => return false,
+                }
+            }
+            if names.len() == 1 {
+                let n = names[0];
+                if n.starts_with('.') {
+                    return false;
+                }
+                if let Some(rest) = n.strip_prefix("attach-") {
+                    return !rest.is_empty();
+                }
+                if let Some(rest) = n.strip_prefix("share-") {
+                    return !rest.is_empty();
+                }
+                return false;
+            }
+            if names.len() == 2 && names[0] == "edits" {
+                return !names[1].starts_with('.');
+            }
+            return false;
         }
     }
-    Ok(canon)
+    false
 }
 
 #[cfg(test)]
 mod offer_scope_tests {
     use super::*;
+    use std::sync::atomic::{AtomicU64, Ordering as AtomicOrdering};
+
+    static NEXT_DIR: AtomicU64 = AtomicU64::new(0);
 
     #[test]
-    fn validate_offer_path_blocks_private_accounts_files_and_allows_blobs() {
-        let dir = std::env::temp_dir().join(format!("velta-dash-scope-{}", std::process::id()));
+    fn offer_scope_allows_only_media_roots_and_staged_composer_files() {
+        let tag = NEXT_DIR.fetch_add(1, AtomicOrdering::Relaxed);
+        let dir =
+            std::env::temp_dir().join(format!("velta-dash-scope-{}-{tag}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let accounts = dir.join("accounts");
+        let accounts = dir.join("files").join("accounts");
+        let cache = dir.join("cache");
+        let prefs = dir.join("shared_prefs");
         let blobs = accounts.join("1").join("dc.db-blobs");
+        let p2p_blobs = accounts.join("p2p-blobs").join("peer1");
+        let nested_acct_blobs = accounts.join("accounts").join("2").join("dc.db-blobs");
+        let deep_fake_blobs = accounts.join("a").join("b").join("c-blobs");
         let xfer_in = accounts.join("xfer-in");
         let xfer_out = accounts.join("xfer").join("out");
+        let xfer_part = accounts.join("xfer").join("part");
         let xfer_root = accounts.join("xfer");
         let p2p = accounts.join("p2p");
-        for d in [&blobs, &xfer_in, &xfer_out, &p2p] {
+        let acct_dir = accounts.join("1");
+        let edits = cache.join("edits");
+        for d in [
+            &blobs,
+            &p2p_blobs,
+            &nested_acct_blobs,
+            &deep_fake_blobs,
+            &xfer_in,
+            &xfer_out,
+            &xfer_part,
+            &xfer_root,
+            &p2p,
+            &acct_dir,
+            &edits,
+            &prefs,
+            &cache.join("unsealed-blobs"),
+            &cache.join("open-docs"),
+        ] {
             std::fs::create_dir_all(d).unwrap();
         }
-        let ok_blob = blobs.join("photo.jpg");
-        let ok_in = xfer_in.join("recv.bin");
-        let ok_out = xfer_out.join("abc123");
-        let bad_db = accounts.join("1").join("dc.db");
-        let bad_toml = accounts.join("accounts.toml");
-        let bad_id = xfer_root.join("identity.key");
-        let bad_p2p = p2p.join("identity.key");
-        let outside = dir.join("picked.mp4");
-        for f in [&ok_blob, &ok_in, &ok_out, &bad_db, &bad_toml, &bad_id, &bad_p2p, &outside] {
+
+        let ok_files = [
+            blobs.join("photo.jpg"),
+            p2p_blobs.join("a.bin"),
+            nested_acct_blobs.join("n.png"),
+            xfer_in.join("recv.bin"),
+            xfer_out.join("abc123"),
+            cache.join("attach-111-photo.jpg"),
+            cache.join("share-222-doc.pdf"),
+            edits.join("123-crop.jpg"),
+        ];
+        for f in &ok_files {
+            std::fs::write(f, b"x").unwrap();
+        }
+        let bad_files = [
+            acct_dir.join("dc.db"),
+            accounts.join("accounts.toml"),
+            xfer_root.join("identity.key"),
+            p2p.join("identity.key"),
+            xfer_part.join("inflight.bin"),
+            deep_fake_blobs.join("x.bin"),
+            cache.join("unsealed-blobs").join("cachedkey"),
+            cache.join("open-docs").join("ts").join("doc.pdf"),
+            cache.join("backup-123.tar"),
+            cache.join("random.txt"),
+            edits.join("nested").join("deep.jpg"),
+            prefs.join("velta_prefs.xml"),
+            dir.join("files").join("dbkey.wrap"),
+            dir.join("picked.mp4"),
+            dir.join("unseal-or-other.bin"),
+        ];
+        for f in &bad_files {
+            if let Some(p) = f.parent() {
+                std::fs::create_dir_all(p).unwrap();
+            }
             std::fs::write(f, b"x").unwrap();
         }
 
-        assert!(validate_offer_path(&accounts, &ok_blob).is_ok());
-        assert!(validate_offer_path(&accounts, &ok_in).is_ok());
-        assert!(validate_offer_path(&accounts, &ok_out).is_ok());
-        assert!(validate_offer_path(&accounts, &outside).is_ok());
+        let acc_canon = std::fs::canonicalize(&accounts).unwrap();
+        let cache_canon = std::fs::canonicalize(&cache).unwrap();
 
+        for f in &ok_files {
+            let c = std::fs::canonicalize(f).unwrap();
+            assert!(
+                offer_path_in_scope(&acc_canon, Some(&cache_canon), &c),
+                "expected allowed: {f:?}"
+            );
+        }
+        for f in &bad_files {
+            let c = std::fs::canonicalize(f).unwrap();
+            assert!(
+                !offer_path_in_scope(&acc_canon, Some(&cache_canon), &c),
+                "expected rejected: {f:?}"
+            );
+        }
+
+        // Non-canonical `..` escape inside accounts still resolves and is rejected.
+        let via_traversal = blobs.join("..").join("dc.db");
+        let c = std::fs::canonicalize(&via_traversal).unwrap();
+        assert!(!offer_path_in_scope(&acc_canon, Some(&cache_canon), &c));
+
+        // Public wrapper checks canonicalization, is_file and returns generic error.
+        let outside = dir.join("picked.mp4");
+        assert!(validate_offer_path(&accounts, &blobs.join("photo.jpg")).is_ok());
+        assert!(validate_offer_path(&accounts, &outside).is_err());
         assert!(validate_offer_path(&accounts, &accounts).is_err());
-        assert!(validate_offer_path(&accounts, &bad_db).is_err());
-        assert!(validate_offer_path(&accounts, &bad_toml).is_err());
-        assert!(validate_offer_path(&accounts, &bad_id).is_err());
-        assert!(validate_offer_path(&accounts, &bad_p2p).is_err());
+        assert!(validate_offer_path(&accounts, &dir.join("nonexistent.bin")).is_err());
 
         let _ = std::fs::remove_dir_all(&dir);
     }

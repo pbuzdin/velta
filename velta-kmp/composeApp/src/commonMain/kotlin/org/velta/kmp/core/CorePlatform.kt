@@ -51,6 +51,9 @@ interface CorePlatform {
      */
     fun wipeUnsealedMediaCache() {}
 
+    /** Immediate native host app-lock flag (`velta_xfer` offers and unseal publication gate). Default: nothing. */
+    fun setNativeAppLocked(locked: Boolean) {}
+
     /** App lock (phase 4 port): is the core blocked pending user unlock? */
     fun isAppLocked(): Boolean = false
 

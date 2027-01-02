@@ -30,6 +30,8 @@ test("build-tauri-frontend.mjs bundles app/, keeps lazy chunks split, and preser
       "js/app.js.map",
       "js/video-compress-worker.js",
       "js/video-compress-worker.js.map",
+      "js/lufi-worker.js",
+      "js/lufi-worker.js.map",
       "js/ui-scale.js",
       "js/chat-appearance.js",
       "js/boot-net.js",
@@ -65,6 +67,11 @@ test("build-tauri-frontend.mjs bundles app/, keeps lazy chunks split, and preser
     const workerJs = readFileSync(join(out, "js/video-compress-worker.js"), "utf8");
     assert.doesNotMatch(workerJs, /\.\.\/vendor\/mediabunny\.js/);
     assert.ok(workerJs.length > 100_000, "worker should inline mediabunny");
+
+    // Lufi worker bundles sjcl + pure frame codec with no external relative imports.
+    const lufiWorkerJs = readFileSync(join(out, "js/lufi-worker.js"), "utf8");
+    assert.doesNotMatch(lufiWorkerJs, /\.\.\/vendor\/sjcl\.js/);
+    assert.doesNotMatch(lufiWorkerJs, /from\s*["']\.\//, "lufi worker bundle must be self-contained");
 
     // Sourcemaps stay compact (sourcesContent omitted) while mapping back to app/js/.
     const appMap = JSON.parse(readFileSync(join(out, "js/app.js.map"), "utf8"));

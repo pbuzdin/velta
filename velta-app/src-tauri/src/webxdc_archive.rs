@@ -7,8 +7,13 @@
 
 use std::io::Read;
 
-/// Largest entry this reader inflates (zip-bomb guard).
-pub const MAX_ENTRY_BYTES: u64 = 128 * 1024 * 1024;
+/// Largest entry this reader inflates (zip-bomb guard). Matches core's
+/// 32 MiB `get_webxdc_blob` entry cap (#1186) so shell local reads cannot
+/// bypass the core cap with 32–128 MiB entries.
+pub const MAX_ENTRY_BYTES: u64 = 32 * 1024 * 1024;
+
+/// Largest whole `.xdc` archive cached in memory (per-entry cap stays 32 MiB).
+pub const MAX_ARCHIVE_BYTES: u64 = 256 * 1024 * 1024;
 
 const EOCD_SIG: u32 = 0x0605_4b50;
 const EOCD64_SIG: u32 = 0x0606_4b50;
@@ -133,7 +138,10 @@ fn read_zip_entry_inner(zip: &[u8], name: &[u8]) -> Option<Entry> {
             let out = if method == 0 {
                 raw.to_vec()
             } else {
-                let mut out = Vec::with_capacity(size as usize);
+                // Never preallocate from the untrusted header `size`: a tiny
+                // corrupt deflate entry with size=32 MiB would force a large
+                // allocation. Grow from empty bounded by .take(MAX + 1).
+                let mut out = Vec::new();
                 flate2::read::DeflateDecoder::new(raw)
                     .take(MAX_ENTRY_BYTES + 1)
                     .read_to_end(&mut out)
@@ -254,6 +262,37 @@ mod tests {
         assert_eq!(
             read_zip_entry(&zip[..zip.len() - 5], "a.txt"),
             Entry::Unsupported
+        );
+    }
+
+    #[test]
+    fn entry_cap_is_32_mib_and_size_header_never_preallocates() {
+        assert_eq!(MAX_ENTRY_BYTES, 32 * 1024 * 1024);
+
+        // Header claims >32 MiB on tiny deflate body -> Unsupported before any read.
+        let mut zip = testzip::build(&[("bomb.js", b"tiny", true)]);
+        let cd = zip
+            .windows(4)
+            .rposition(|w| w == CENTRAL_SIG.to_le_bytes())
+            .unwrap();
+        zip[cd + 24..cd + 28].copy_from_slice(&(MAX_ENTRY_BYTES as u32 + 1).to_le_bytes());
+        assert_eq!(read_zip_entry(&zip, "bomb.js"), Entry::Unsupported);
+
+        // Header claims exactly 32 MiB but deflate body is corrupt/truncated:
+        // bounded streaming inflate fails without a 32 MiB upfront allocation.
+        let mut zip2 = testzip::build(&[("bomb2.js", b"tiny", true)]);
+        let cd2 = zip2
+            .windows(4)
+            .rposition(|w| w == CENTRAL_SIG.to_le_bytes())
+            .unwrap();
+        zip2[cd2 + 24..cd2 + 28].copy_from_slice(&(MAX_ENTRY_BYTES as u32).to_le_bytes());
+        assert_eq!(read_zip_entry(&zip2, "bomb2.js"), Entry::Unsupported);
+
+        // A valid entry at the cap boundary works normally (small sample).
+        let ok_zip = testzip::build(&[("ok.js", b"console.log(1)", true)]);
+        assert_eq!(
+            read_zip_entry(&ok_zip, "ok.js"),
+            Entry::Found(b"console.log(1)".to_vec())
         );
     }
 

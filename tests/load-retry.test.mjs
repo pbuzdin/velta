@@ -123,17 +123,18 @@ test("importWithRetry calls loadBare once, then retries on fresh __velta_retry U
   assert.deepEqual(delays, [300]);
 
   const seen = [];
+  const fetchFail = () => Promise.reject(new TypeError("Failed to fetch dynamically imported module: https://app.example/m.js?x=1"));
   await assert.rejects(importWithRetry(
-    () => Promise.reject(new TypeError("offline")),
+    fetchFail,
     "https://app.example/m.js?x=1",
-    { retries: 2, sleep: async () => {}, retryLoad: (spec) => { seen.push(spec); return Promise.reject(new TypeError("offline")); } },
-  ), /offline/);
+    { retries: 2, sleep: async () => {}, retryLoad: (spec) => { seen.push(spec); return fetchFail(); } },
+  ), /Failed to fetch dynamically imported module/);
   assert.deepEqual(seen.map(s => new URL(s).search), ["?x=1&__velta_retry=1", "?x=1&__velta_retry=2"]);
 });
 
 test("importWithRetry default retryLoad really imports a fresh module URL", async () => {
   const m = await importWithRetry(
-    () => Promise.reject(new TypeError("simulated transient fetch failure")),
+    () => Promise.reject(new TypeError("Failed to fetch dynamically imported module: https://app.example/load-retry.js")),
     "./load-retry.js",
     { delayMs: 1, sleep: async () => {} },
   );
@@ -148,6 +149,17 @@ test("importWithRetry does not retry module evaluation errors or non-TypeErrors"
   let syncCalls = 0;
   await assert.rejects(importWithRetry(() => { syncCalls++; return Promise.reject(new SyntaxError("bad token")); }, "./s.js", { sleep: async () => {} }), SyntaxError);
   assert.equal(syncCalls, 1);
+});
+
+test("importWithRetry does not retry runtime TypeErrors thrown by module code", async () => {
+  for (const msg of ["offline", "Cannot read properties of undefined (reading 'x')", "network down"]) {
+    let calls = 0;
+    await assert.rejects(
+      importWithRetry(() => { calls++; return Promise.reject(new TypeError(msg)); }, "./runtime.js", { retries: 2, sleep: async () => {} }),
+      (e) => e instanceof TypeError && e.message === msg,
+    );
+    assert.equal(calls, 1, `runtime TypeError "${msg}" must not be retried`);
+  }
 });
 
 test("app lazy feature loaders pass literal import thunks to importWithRetry", () => {

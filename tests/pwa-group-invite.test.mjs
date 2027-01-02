@@ -112,6 +112,30 @@ test("a tampered v3 invite is not kept for retry", async () => {
   assert.equal(m.readPendingOnboarding(s), null);
 });
 
+test("group join account choices list configured accounts only and validate explicit picks", () => {
+  const accounts = [
+    { id: 3, addr: "three@example.org", configured: true, isCurrent: false },
+    { id: 1, addr: "one@example.org", configured: true, isCurrent: true },
+    { id: 2, addr: "unconfigured@example.org", configured: false, isCurrent: false },
+    { id: 3, addr: "dup@example.org", configured: true, isCurrent: false },
+    { id: -4, addr: "bad@example.org", configured: true },
+    null,
+  ];
+  assert.deepEqual(m.configuredPwaJoinAccounts(accounts), [
+    { id: 3, addr: "three@example.org", isCurrent: false },
+    { id: 1, addr: "one@example.org", isCurrent: true },
+  ]);
+  assert.deepEqual(m.configuredPwaJoinAccounts(null), []);
+  assert.equal(m.parsePwaJoinAccountChoice("join:1", accounts), 1);
+  assert.equal(m.parsePwaJoinAccountChoice("join:3", accounts), 3);
+  assert.equal(m.parsePwaJoinAccountChoice("join:2", accounts), null);
+  assert.equal(m.parsePwaJoinAccountChoice("join:999", accounts), null);
+  assert.equal(m.parsePwaJoinAccountChoice("join:1e0", accounts), null);
+  for (const bad of ["later", "", "join:", "join:-1", "join:abc", null, undefined, 1]) {
+    assert.equal(m.parsePwaJoinAccountChoice(bad, accounts), null, String(bad));
+  }
+});
+
 test("existing-account branch: skip signup, join the group, never add a profile", () => {
   assert.equal(m.planPwaOnboarding({ configured: false }), "create");
   assert.equal(m.planPwaOnboarding({ configured: false, group: CANON }), "create-and-join");
@@ -126,10 +150,21 @@ test("existing-account branch: skip signup, join the group, never add a profile"
   const sd = app.slice(app.indexOf("async function secondDeviceForPwaGroup("), app.indexOf("async function finishPwaOnboarding(", app.indexOf("async function secondDeviceForPwaGroup(")));
   assert.match(sd, /p === 0 && seenProgress/);
   assert.match(sd, /if \(!accountIsCurrent\(epoch\)\) return;/);
-  const finish = app.slice(app.indexOf("async function finishPwaOnboarding()"), app.indexOf("/* ---------------- deeplinks", app.indexOf("async function finishPwaOnboarding()")));
-  const joinBranch = finish.slice(finish.indexOf('plan === "join"'), finish.indexOf('plan === "already-configured"'));
-  assert.match(joinBranch, /joinPwaGroup\(pending\)/);
-  assert.doesNotMatch(joinBranch, /createPwaProfile/);
+  const finish = app.slice(app.indexOf("async function confirmPwaGroupJoin("), app.indexOf("/* ---------------- deeplinks", app.indexOf("async function confirmPwaGroupJoin(")));
+  const finishFn = finish.slice(finish.indexOf("async function finishPwaOnboarding()"));
+  const joinBranch = finishFn.slice(finishFn.indexOf('plan === "join"'), finishFn.indexOf('plan === "already-configured"'));
+  assert.match(joinBranch, /confirmPwaGroupJoin\(pending/);
+  assert.doesNotMatch(joinBranch, /createPwaProfile|joinPwaGroup\(pending\)|secureJoin/);
+
+  const confirm = finish.slice(0, finish.indexOf("async function finishPwaOnboarding()"));
+  const modalPos = confirm.indexOf("await pwaChoiceModal(");
+  const switchPos = confirm.indexOf("core.switchAccount(");
+  const joinPos = confirm.indexOf("joinPwaGroup(pending)");
+  assert.ok(modalPos > 0 && switchPos > modalPos && joinPos > switchPos, "modal confirm -> optional explicit-pick switch -> join order");
+  assert.match(confirm, /pwaGroupText\(pending, t\("Pick which profile/);
+  assert.match(confirm, /label: t\("Not now"\)/);
+  assert.match(confirm, /if \(!accountId\)/);
+  assert.doesNotMatch(app, /pwaBrowserAccount/, "silent account-switching helper removed");
 });
 
 const python = [["python3"], ["python"], ["py", "-3"]].find(
