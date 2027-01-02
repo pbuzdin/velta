@@ -19,9 +19,11 @@ test("restore stages before committing to the live pool and never reopens live D
     "#1174 stage restore and commit to live pool (imex.rs)",
     "#1174 failed restore encryption regression tests (imex.rs)",
   ]) assert.ok(tool.includes(`id="${id}"`), id);
-  assert.ok(region.includes('staging.sql.open(&staging, "".to_string())'));
+  // #1200/#1201: staging DB is encrypted with an ephemeral random passphrase.
+  assert.ok(region.includes(".open(&staging, staging_passphrase.as_str().to_string())"));
+  assert.ok(!region.includes('.open(&staging, "".to_string())'));
   assert.ok(region.includes("staging.sql.close().await"));
-  assert.ok(region.includes(".import(staging_db, String::new())"));
+  assert.ok(region.includes(".import(staging_db, staging_passphrase.to_string())"));
   assert.ok(region.includes("context.attachment_migration.lock()"));
   assert.doesNotMatch(region, /context\.sql\.open\(context, ""\.to_string\(\)\)/);
   assert.doesNotMatch(region, /fs::remove_file\(context\.sql\.dbfile/);

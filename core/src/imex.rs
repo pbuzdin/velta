@@ -285,13 +285,30 @@ pub(crate) async fn import_backup_stream<R: tokio::io::AsyncRead + Unpin>(
 
     // Restore into a separate temporary context first. The live pool is
     // never closed or reopened without the profile's key, and the live DB
-    // file and blobs are untouched unless staging fully succeeds.
-    let staging_dir = tempfile::tempdir().context("Failed to create staging directory")?;
+    // file and blobs are untouched unless staging fully succeeds. Stage inside
+    // the profile's own parent directory (writable app-private storage on
+    // Android <=12, same filesystem as blobdir for O(1) rename) and encrypt
+    // the staging DB with an ephemeral random passphrase so plaintext DB bytes
+    // are never written to disk.
+    let parent_dir = staging_parent_dir(context)?;
+    fs::create_dir_all(&parent_dir)
+        .await
+        .with_context(|| format!("Failed to create staging parent directory {parent_dir:?}"))?;
+    cleanup_stale_staging_dirs(context, &parent_dir).await;
+
+    let staging_dir = tempfile::Builder::new()
+        .prefix(STAGING_DIR_PREFIX)
+        .tempdir_in(&parent_dir)
+        .with_context(|| format!("Failed to create staging directory in {parent_dir:?}"))?;
     let staging = ContextBuilder::new(staging_dir.path().join("staging.sqlite"))
         .build()
         .await
         .context("Failed to create staging context")?;
-    staging.sql.open(&staging, "".to_string()).await?;
+    let staging_passphrase = StagingPassphrase::generate();
+    staging
+        .sql
+        .open(&staging, staging_passphrase.as_str().to_string())
+        .await?;
 
     let staged =
         import_backup_stream_inner(context, &staging, backup_file, file_size, passphrase).await;
@@ -302,8 +319,18 @@ pub(crate) async fn import_backup_stream<R: tokio::io::AsyncRead + Unpin>(
 
     let res = match staged {
         Err(e) => Err(e),
-        Ok(blobs) => commit_staged_backup(context, &staging_blobdir, &staging_db, &blobs).await,
+        Ok(blobs) => {
+            commit_staged_backup(
+                context,
+                &staging_blobdir,
+                &staging_db,
+                staging_passphrase.as_str(),
+                &blobs,
+            )
+            .await
+        }
     };
+    drop(staging_passphrase);
     staging_dir.close().log_err(context).ok();
     res
 }
@@ -429,6 +456,93 @@ async fn import_backup_stream_inner<R: tokio::io::AsyncRead + Unpin>(
     Ok(staged_blobs)
 }
 
+const STAGING_DIR_PREFIX: &str = ".velta-restore-staging-";
+
+/// Ephemeral random passphrase for the restore staging SQLite database.
+/// Overwrites its backing buffer on drop so the key does not linger in memory.
+struct StagingPassphrase(String);
+
+impl StagingPassphrase {
+    fn generate() -> Self {
+        let mut raw: [u8; 32] = rand::random();
+        let encoded = hex::encode(raw);
+        raw.fill(0);
+        std::hint::black_box(&raw);
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+        Self(encoded)
+    }
+
+    fn as_str(&self) -> &str {
+        &self.0
+    }
+}
+
+impl Drop for StagingPassphrase {
+    fn drop(&mut self) {
+        let mut bytes = std::mem::take(&mut self.0).into_bytes();
+        bytes.fill(0);
+        std::hint::black_box(&bytes);
+        std::sync::atomic::compiler_fence(std::sync::atomic::Ordering::SeqCst);
+    }
+}
+
+fn staging_parent_dir(context: &Context) -> Result<PathBuf> {
+    match context.get_dbfile().parent() {
+        Some(parent) if !parent.as_os_str().is_empty() => Ok(parent.to_path_buf()),
+        _ => std::env::current_dir().context("Failed to determine staging parent directory"),
+    }
+}
+
+async fn cleanup_stale_staging_dirs(context: &Context, parent_dir: &Path) {
+    let mut entries = match fs::read_dir(parent_dir).await {
+        Ok(entries) => entries,
+        Err(e) => {
+            warn!(
+                context,
+                "Failed to scan {parent_dir:?} for stale restore staging dirs: {e:#}"
+            );
+            return;
+        }
+    };
+    while let Ok(Some(entry)) = entries.next_entry().await {
+        let name = entry.file_name();
+        let Some(name_str) = name.to_str() else {
+            continue;
+        };
+        if !name_str.starts_with(STAGING_DIR_PREFIX) {
+            continue;
+        }
+        if entry
+            .file_type()
+            .await
+            .map(|ft| ft.is_dir())
+            .unwrap_or(false)
+        {
+            fs::remove_dir_all(entry.path()).await.log_err(context).ok();
+        }
+    }
+}
+
+async fn move_staged_blob(from: &Path, to: &Path, target_blobdir: &Path) -> Result<()> {
+    match fs::rename(from, to).await {
+        Ok(()) => Ok(()),
+        Err(e) if e.kind() == std::io::ErrorKind::CrossesDevices => {
+            let tmp = TempPathGuard::new(
+                target_blobdir.join(format!("tmp-imex-{}", rand::random::<u64>())),
+            );
+            fs::copy(from, &*tmp)
+                .await
+                .context("Failed to copy staged blob")?;
+            fs::rename(&*tmp, to)
+                .await
+                .context("Failed to move file to blobdir")?;
+            fs::remove_file(from).await.ok();
+            Ok(())
+        }
+        Err(e) => Err(e).context("Failed to move staged blob to blobdir"),
+    }
+}
+
 /// Commits a validated staging restore to the live profile. Importing the
 /// staged DB through the already-open live pool keeps its original key (and
 /// encryption state) without needing to know or reopen with that key.
@@ -436,6 +550,7 @@ async fn commit_staged_backup(
     context: &Context,
     staging_blobdir: &Path,
     staging_db: &Path,
+    staging_passphrase: &str,
     blobs: &[PathBuf],
 ) -> Result<()> {
     let target_blobdir = context.get_blobdir();
@@ -445,24 +560,17 @@ async fn commit_staged_backup(
         // open, or it could encrypt an old blob over the committed copy.
         let _migration = context.attachment_migration.lock().await;
         for rel in blobs {
+            let from = staging_blobdir.join(rel);
             let to = target_blobdir.join(rel);
             let existed = fs::try_exists(&to).await?;
-            let tmp = TempPathGuard::new(
-                target_blobdir.join(format!("tmp-imex-{}", rand::random::<u64>())),
-            );
-            fs::copy(staging_blobdir.join(rel), &*tmp)
-                .await
-                .context("Failed to copy staged blob")?;
-            fs::rename(&*tmp, &to)
-                .await
-                .context("Failed to move file to blobdir")?;
+            move_staged_blob(&from, &to, target_blobdir).await?;
             if !existed {
                 added_blobs.push(to);
             }
         }
         context
             .sql
-            .import(staging_db, String::new())
+            .import(staging_db, staging_passphrase.to_string())
             .await
             .context("cannot import staged database")?;
         Ok(())
@@ -2203,6 +2311,122 @@ mod tests {
             target.sql.get_raw_config("pre_import_marker").await?,
             Some("before".to_string())
         );
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_staging_dir_in_profile_parent_and_cleans_stale() -> Result<()> {
+        let (_backup_dir, backup, blob_name, backup_blob) = export_alice_with_avatar().await?;
+        let target_dir = tempfile::tempdir()?;
+        let target = new_velta_encrypted_unconfigured(target_dir.path()).await?;
+
+        let parent_dir = staging_parent_dir(&target)?;
+        assert_eq!(parent_dir, target_dir.path());
+
+        let stale_dir = parent_dir.join(format!("{STAGING_DIR_PREFIX}stale-crash"));
+        fs::create_dir_all(&stale_dir).await?;
+        fs::write(stale_dir.join("leftover.sqlite"), b"stale").await?;
+        let keep_dir = parent_dir.join("keep-sibling-dir");
+        fs::create_dir_all(&keep_dir).await?;
+
+        imex(&target, ImexMode::ImportBackup, &backup, None).await?;
+
+        assert!(target.is_configured().await?);
+        assert_eq!(read_plaintext_blob(&target, &blob_name)?, backup_blob);
+        assert_db_file_unreadable_without_key(target.get_dbfile());
+        assert!(
+            !fs::try_exists(&stale_dir).await?,
+            "stale staging dir must be removed before restore"
+        );
+        assert!(
+            fs::try_exists(&keep_dir).await?,
+            "unrelated sibling dir must not be removed"
+        );
+
+        let mut entries = fs::read_dir(&parent_dir).await?;
+        while let Some(entry) = entries.next_entry().await? {
+            let name = entry.file_name();
+            assert!(
+                !name.to_string_lossy().starts_with(STAGING_DIR_PREFIX),
+                "no staging directory should remain after restore: {name:?}"
+            );
+        }
+        Ok(())
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_velta_staging_db_encrypted_and_blobs_moved() -> Result<()> {
+        let (_backup_dir, backup, blob_name, backup_blob) = export_alice_with_avatar().await?;
+        let target_dir = tempfile::tempdir()?;
+        let target = new_velta_encrypted_unconfigured(target_dir.path()).await?;
+
+        let parent_dir = staging_parent_dir(&target)?;
+        let staging_dir = tempfile::Builder::new()
+            .prefix(STAGING_DIR_PREFIX)
+            .tempdir_in(&parent_dir)?;
+        assert_eq!(staging_dir.path().parent(), Some(target_dir.path()));
+
+        let staging = ContextBuilder::new(staging_dir.path().join("staging.sqlite"))
+            .build()
+            .await?;
+        let pass1 = StagingPassphrase::generate();
+        let pass2 = StagingPassphrase::generate();
+        assert_eq!(pass1.as_str().len(), 64);
+        assert_ne!(pass1.as_str(), pass2.as_str());
+        drop(pass2);
+
+        staging
+            .sql
+            .open(&staging, pass1.as_str().to_string())
+            .await?;
+        let backup_file = File::open(&backup).await?;
+        let file_size = backup_file.metadata().await?.len();
+        let blobs =
+            import_backup_stream_inner(&target, &staging, backup_file, file_size, String::new())
+                .await?;
+        staging.sql.close().await;
+        let staging_blobdir = staging.get_blobdir().to_path_buf();
+        let staging_db = staging.get_dbfile().to_path_buf();
+        drop(staging);
+
+        // Staged DB on disk must be SQLCipher-encrypted (not plaintext SQLite).
+        assert_db_file_unreadable_without_key(&staging_db);
+        let raw_db = fs::read(&staging_db).await?;
+        assert!(
+            !raw_db.starts_with(b"SQLite format 3\0"),
+            "staging DB must not have plaintext SQLite header"
+        );
+        assert!(
+            !raw_db
+                .windows("Velta Restore Alice".len())
+                .any(|w| w == b"Velta Restore Alice"),
+            "staging DB must not contain plaintext backup contents on disk"
+        );
+
+        let staged_blob_path = staging_blobdir.join(&blob_name);
+        assert!(fs::try_exists(&staged_blob_path).await?);
+
+        commit_staged_backup(
+            &target,
+            &staging_blobdir,
+            &staging_db,
+            pass1.as_str(),
+            &blobs,
+        )
+        .await?;
+
+        // Same-filesystem rename moves the blob instead of leaving a duplicate copy.
+        assert!(
+            !fs::try_exists(&staged_blob_path).await?,
+            "staged blob should have been moved via rename"
+        );
+        assert!(target.is_configured().await?);
+        assert_eq!(
+            target.get_config(Config::Displayname).await?,
+            Some("Velta Restore Alice".to_string())
+        );
+        assert_eq!(read_plaintext_blob(&target, &blob_name)?, backup_blob);
+        assert_db_file_unreadable_without_key(target.get_dbfile());
         Ok(())
     }
 }
