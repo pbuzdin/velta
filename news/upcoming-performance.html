@@ -1,0 +1,186 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="description" content="Measured before-and-after numbers for the performance work headed to Velta 1.5.18, KMP 1.1.3 and CLI 1.0.4: what is already on master, and what is still finishing review in open pull requests.">
+  <title>Coming in Velta 1.5.18: chat jumps ~142× faster, search up to ~388× faster — Velta</title>
+  <meta name="theme-color" media="(prefers-color-scheme: dark)" content="#0f0f14">
+  <meta name="theme-color" media="(prefers-color-scheme: light)" content="#f4f4f4">
+  <link rel="icon" href="/favicon.svg" type="image/svg+xml">
+  <link rel="stylesheet" href="/css/velta.css?v=23">
+  <script type="speculationrules">
+{
+  "prerender": [{
+    "source": "document",
+    "where": { "and": [
+      { "href_matches": "/*" },
+      { "not": { "href_matches": "/web/*" } },
+      { "not": { "href_matches": "/admin/*" } },
+      { "not": { "selector": "a[target]" } },
+      { "not": { "selector": "a[download]" } }
+    ] },
+    "eagerness": "moderate" }
+  ]
+}
+  </script>
+</head>
+<body>
+  <a href="#content">Skip to content</a>
+<header>
+  <a href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+  <nav aria-label="Sections">
+    <a href="/#product">Product</a>
+    <a href="/#features">Features</a>
+    <a href="/#privacy">Privacy</a>
+    <a href="/#platforms">Platforms</a>
+    <a href="/#help">Help</a>
+    <a href="/#support">Support</a>
+    <a href="/news" aria-current="page">News</a>
+    <a href="/web/">Web app</a>
+  </nav>
+  <a href="/#download"><span>Get</span><span>Download</span></a>
+  <details>
+    <summary>Menu</summary>
+    <nav aria-label="Mobile">
+      <a href="/#product">Product</a>
+      <a href="/#features">Features</a>
+      <a href="/#privacy">Privacy</a>
+      <a href="/#platforms">Platforms</a>
+      <a href="/#help">Help</a>
+      <a href="/#support">Support</a>
+      <a href="/news">News</a>
+      <a href="/web/">Web app</a>
+    </nav>
+  </details>
+</header>
+  <main id="content" class="page">
+<!-- CMS:START -->
+<p><a href="/news">News</a></p>
+<p class="kicker">Engineering</p>
+<h1>Coming in Velta 1.5.18: chat jumps ~142× faster, search up to ~388× faster</h1>
+<p><time datetime="2027-01-02">2 January 2027</time> · 6 min read</p>
+<p>Measured before-and-after numbers for the performance work headed to Velta 1.5.18, KMP 1.1.3 and CLI 1.0.4: what is already on master, and what is still finishing review in open pull requests.</p>
+<div class="body">
+<p>The next Velta builds — <strong>1.5.18</strong> for desktop and the web app, <strong>KMP 1.1.3</strong> and <strong>CLI 1.0.4</strong> — are not tagged yet. The latest download is still <a href="/news/v1-5-17.html">Velta 1.5.17</a>. A large part of what lands in them is speed: jumping inside a long chat, opening the chat list, searching, and moving files and attachments around. This post puts every measured before-and-after number in one table, with the speedup and the other savings in separate columns.</p>
+<p>Some of this work is already merged on <code>master</code> and waiting for the release tags. The rest is finishing review in open pull requests and is listed separately, so nothing here is presented as shipped before it is merged.</p>
+
+<h2>The numbers</h2>
+<p>Times are medians. Where a cell lists several values separated by slashes, they follow the workloads named in the same row, in the same order.</p>
+<style>
+/* Six-column benchmark table: keep columns readable and let the table scroll sideways inside the post column. */
+main.page .perf-scroll { overflow-x: auto; max-width: 100%; margin: 1.25rem 0; }
+main.page .perf-scroll:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+main.page .perf-scroll table.perf { display: table; width: 68rem; min-width: 68rem; margin: 0; }
+main.page table.perf th[scope="row"] code, main.page table.perf td code { overflow-wrap: break-word; }
+main.page table.perf caption { caption-side: top; text-align: left; color: var(--muted); font-size: 0.9rem; padding: 0 0 0.5rem; }
+main.page table.perf th[scope="row"] { font-weight: 600; min-width: 13rem; }
+main.page table.perf th[scope="rowgroup"] { text-align: left; }
+main.page table.perf th[scope="rowgroup"] span { position: sticky; left: 0.7rem; display: inline-block; }
+@media (min-width: 48rem) {
+  main.page table.perf th[scope="row"], main.page table.perf thead th:first-child { position: sticky; left: 0; z-index: 1; }
+  main.page table.perf thead th:first-child { background: var(--surface-2); }
+  main.page table.perf th[scope="row"] { background: var(--surface-2); box-shadow: 1px 0 0 var(--line); }
+}
+main.page table.perf td:nth-child(3), main.page table.perf td:nth-child(4), main.page table.perf td:nth-child(5) { font-variant-numeric: tabular-nums; }
+main.page table.perf td:nth-child(2) { min-width: 11rem; }
+main.page table.perf td:nth-child(6) { min-width: 14rem; }
+</style>
+<div class="perf-scroll" role="region" aria-label="Performance measurements, scroll sideways to see every column" tabindex="0">
+<table class="perf">
+<caption>Before-and-after measurements for unreleased performance work</caption>
+<thead>
+<tr><th scope="col">Optimization</th><th scope="col">Workload</th><th scope="col">Before</th><th scope="col">After</th><th scope="col">Speedup</th><th scope="col">Savings</th></tr>
+</thead>
+<tbody>
+<tr><th scope="rowgroup" colspan="6"><span>Already on <code>master</code> (unreleased, for 1.5.18 / KMP 1.1.3 / CLI 1.0.4)</span></th></tr>
+<tr><th scope="row">Chat history jumps (<a href="https://github.com/pbuzdin/velta/pull/1173">#1173</a> / <a href="https://github.com/pbuzdin/velta-core/pull/4">velta-core #4</a>)</th><td><code>around_id</code>, 100k-message chat, <code>limit=100</code>, debug core</td><td>22.26 ms</td><td>0.16 ms</td><td>~142×</td><td>Eliminates <code>COUNT(*)</code> + <code>OFFSET</code> full scans. 136×–152× across <code>before=0/20/80</code>; <code>from_id</code> 6.60 ms → 0.067 ms, ~99×</td></tr>
+<tr><th scope="row">Chat-list first screen (<a href="https://github.com/pbuzdin/velta/pull/1175">#1175</a> / <a href="https://github.com/pbuzdin/velta-core/pull/6">velta-core #6</a>)</th><td><code>get_chatlist_page</code>, 1,000 chats, debug core</td><td>330.19 ms</td><td>5.74 ms</td><td>~58×</td><td>21,452 → 26 SQL round trips; payload 2.95 MB → 53 KB (5,000 chats). Remaining 950 rows 312.99 ms → 42.15 ms, ~7.4×</td></tr>
+<tr><th scope="row">Global search, FTS5 trigram index (<a href="https://github.com/pbuzdin/velta/pull/1185">#1185</a> / <a href="https://github.com/pbuzdin/velta-core/pull/10">velta-core #10</a>)</th><td>1M messages, debug core</td><td>170.59 ms (no matches) / 184.58 ms (1 match)</td><td>0.44 ms / 1.85 ms</td><td>~388× / ~100×</td><td>Replaces full <code>LIKE '%q%'</code> scans</td></tr>
+<tr><th scope="row">PWA download size (<a href="https://github.com/pbuzdin/velta/pull/1079">#1079</a>, <a href="https://github.com/pbuzdin/velta/pull/1080">#1080</a>)</th><td>wasm and non-wasm files in the PWA build</td><td>wasm ~18.5 MB (<code>-Os</code>) / 15.68 MB; non-wasm dist 4.79 MB raw, 2.00 MB brotli</td><td>wasm 14.11 MB; non-wasm dist 2.80 MB raw, 936 KB brotli</td><td>—</td><td>−24% wasm, −53.1% brotli (−51.6% gzip)</td></tr>
+<tr><th scope="row"><code>get_chat_message_index</code> for <code>jumpToMessage</code> (<a href="https://github.com/pbuzdin/velta/pull/1017">#1017</a> / <a href="https://github.com/pbuzdin/velta-core/pull/2">velta-core #2</a>)</th><td>50k / 100k messages</td><td>18.45 / 35.71 ms</td><td>2.97 / 6.57 ms</td><td>6.2× / 5.4×</td><td>Wire 575 KB → 64 B (9,202× smaller)</td></tr>
+<tr><th scope="row"><code>get_chat_storage_bytes</code> for <code>sumStorage</code> (<a href="https://github.com/pbuzdin/velta/pull/1017">#1017</a> / <a href="https://github.com/pbuzdin/velta-core/pull/2">velta-core #2</a>)</th><td>10k / 50k messages</td><td>42.23 / 204.3 ms</td><td>22.84 / 114.7 ms</td><td>1.8×</td><td>501 → 1 RPC; wire 8.80 MB → 44 B</td></tr>
+<tr><th scope="row">Batched <code>get_messages</code> for incoming bursts (<a href="https://github.com/pbuzdin/velta/pull/1017">#1017</a> / <a href="https://github.com/pbuzdin/velta-core/pull/2">velta-core #2</a>)</th><td>50 / 200 incoming messages</td><td>0.281 / 1.140 ms</td><td>0.102 / 0.381 ms</td><td>2.8× / 3.0×</td><td>200 → 1 RPC</td></tr>
+<tr><th scope="row">Worker base64 decode + transferable <code>ArrayBuffer</code> (<a href="https://github.com/pbuzdin/velta/pull/1191">#1191</a>)</th><td>1 / 8 / 32 MiB payload</td><td>12.08 / 58.75 / 337.5 ms</td><td>3.66 / 33.12 / 181.0 ms</td><td>3.3× / 1.8× / 1.9×</td><td>Main-thread decode → ~0 ms; wire −25%</td></tr>
+<tr><th scope="row">Direct raw <code>Uint8Array</code> transfer, no base64/JSON (<a href="https://github.com/pbuzdin/velta/pull/1195">#1195</a> / <a href="https://github.com/pbuzdin/velta/pull/1018">#1018</a>)</th><td>1 / 8 / 32 MiB payload</td><td>12.08 / 58.75 / 337.5 ms</td><td>1.28 / 1.37 / 15.60 ms</td><td>9.4× / 43.0× / 21.6×</td><td>Main-thread ~0 ms; wire −25% (avoids ~43 MB of base64 JSON)</td></tr>
+<tr><th scope="row">CLI/TUI <code>wrap_rows_cache</code> (<a href="https://github.com/pbuzdin/velta/pull/1092">#1092</a>)</th><td><code>ratatui 0.30</code>, 500 / 2,000 messages at 80–120 columns</td><td>1.72 / 6.87 ms</td><td>0.045 / 0.191 ms</td><td>35.9×–38.0×</td><td>0 <code>line_count</code> calls on warm frames</td></tr>
+<tr><th scope="row"><code>delete_legacy_encrypted_profiles</code> off the main thread (<a href="https://github.com/pbuzdin/velta/pull/1170">#1170</a>)</th><td><code>remove_dir_all</code> on a 500 MiB directory</td><td>69.94 ms blocking the UI</td><td>0.000 ms on the UI thread</td><td>UI stall removed</td><td>Moves the full deletion off the main thread</td></tr>
+<tr><th scope="rowgroup" colspan="6"><span>Finishing review in open pull requests</span></th></tr>
+<tr><th scope="row">Chat-list batch last-message lookup, per-chat top-1 seek (<a href="https://github.com/pbuzdin/velta/pull/1205">#1205</a> / <a href="https://github.com/pbuzdin/velta-core/pull/14">velta-core #14</a>)</th><td>50 chats × 2,000 messages = 100k rows</td><td>~192 ms</td><td>~0.07 ms</td><td>~2,700×</td><td>Index seek instead of a temp B-tree sort</td></tr>
+<tr><th scope="row"><code>QueuedMail</code> borrow instead of clone (<a href="https://github.com/pbuzdin/velta/pull/1204">#1204</a>)</th><td>1 / 10 / 32 MiB <code>raw_message</code></td><td>0.039 / 0.743 / 12.27 ms</td><td>~30 ns</td><td>Copy eliminated</td><td>1–32 MiB heap copy saved per outbound message</td></tr>
+<tr><th scope="row">Drop the page-1 <code>PRAGMA</code> write on database open (<a href="https://github.com/pbuzdin/velta/pull/1208">#1208</a> / <a href="https://github.com/pbuzdin/velta-core/pull/17">velta-core #17</a>)</th><td>WAL <code>NORMAL</code> / <code>FULL</code> (<code>DELETE</code>+<code>FULL</code>)</td><td>0.624 / 0.637 ms (0.305 ms)</td><td>0.152 / 0.155 ms (0.038 ms)</td><td>4.1× (7.9× <code>DELETE</code>+<code>FULL</code>)</td><td>No write lock or WAL write on normal opens</td></tr>
+<tr><th scope="row">FTS5 backfill with <code>WHERE hidden=0</code> (<a href="https://github.com/pbuzdin/velta/pull/1208">#1208</a> / <a href="https://github.com/pbuzdin/velta-core/pull/17">velta-core #17</a>)</th><td>100k messages, 20% hidden</td><td>874.5 ms</td><td>629.1 ms</td><td>−28.1% time</td><td>−17.1% FTS5 index size (32.37 → 26.84 MiB)</td></tr>
+<tr><th scope="row"><code>RpcTraceEnvelope</code> instead of <code>serde_json::Value</code> (<a href="https://github.com/pbuzdin/velta/pull/1207">#1207</a> / <a href="https://github.com/pbuzdin/velta-core/pull/16">velta-core #16</a>)</th><td>200 B / 1 / 10 / 32 MiB JSON-RPC</td><td>&lt;0.001 / 0.157 / 1.97 / 16.16 ms</td><td>&lt;0.001 / 0.126 / 1.23 / 3.71 ms</td><td>2.6× / 1.3× / 1.6× / 4.4×</td><td>Avoids a 1–32 MiB JSON tree allocation under trace logging</td></tr>
+<tr><th scope="row">Restore blobs with <code>fs::rename</code> instead of <code>fs::copy</code> (<a href="https://github.com/pbuzdin/velta/pull/1203">#1203</a> / <a href="https://github.com/pbuzdin/velta-core/pull/13">velta-core #13</a>)</th><td>500 blobs × 1 MiB = 500 MiB</td><td>293.2 ms</td><td>7.83 ms</td><td>37.5×</td><td>0 B data written (~2 GB saved on a 2 GB profile)</td></tr>
+</tbody>
+</table>
+</div>
+
+<h2>What is already on master</h2>
+<p>The three headline core changes are described in <a href="/news/velta-core-469.html">Velta Core at 469 patches</a>. Jumping to a message in a chat now uses bounded <code>(timestamp, id)</code> index seeks instead of counting and skipping rows, so the cost no longer grows with how far back the message sits. The chat list hydrates only the first screen and loads the rest in batches. Global search for literal queries of three or more characters uses an FTS5 trigram index inside SQLCipher instead of scanning every message.</p>
+<p>The rows below those had no recorded timing when they landed, so they were measured afterwards:</p>
+<ul>
+<li><strong>Fewer RPC round trips (<a href="https://github.com/pbuzdin/velta/pull/1017">#1017</a> / <a href="https://github.com/pbuzdin/velta-core/pull/2">velta-core #2</a>).</strong> Jumping to a message asks for its index instead of loading every message id; storage totals come from one call; incoming bursts are fetched together.</li>
+<li><strong>Binary bodies in the web app (<a href="https://github.com/pbuzdin/velta/pull/1191">#1191</a>, <a href="https://github.com/pbuzdin/velta/pull/1195">#1195</a>, <a href="https://github.com/pbuzdin/velta/pull/1018">#1018</a>).</strong> HTTP responses and webxdc files no longer travel as base64 inside JSON. The first step moved decoding into a worker; the next passes the raw bytes straight through.</li>
+<li><strong>Smaller PWA download (<a href="https://github.com/pbuzdin/velta/pull/1079">#1079</a>, <a href="https://github.com/pbuzdin/velta/pull/1080">#1080</a>).</strong> A size-focused wasm build and minified, trimmed assets.</li>
+<li><strong>CLI/TUI and desktop (<a href="https://github.com/pbuzdin/velta/pull/1092">#1092</a>, <a href="https://github.com/pbuzdin/velta/pull/1170">#1170</a>).</strong> The terminal UI caches wrapped line counts between frames, and deleting leftover legacy encrypted profiles no longer blocks the desktop UI thread.</li>
+</ul>
+
+<h2>What is still in review</h2>
+<p>Five open pull requests on Velta, with matching pull requests on velta-core, carry the remaining rows. The largest measured change there is the chat-list batch lookup (<a href="https://github.com/pbuzdin/velta/pull/1205">#1205</a> / <a href="https://github.com/pbuzdin/velta-core/pull/14">velta-core #14</a>), which replaces a <code>ROW_NUMBER()</code> window over every message with one index seek per chat. The others remove a copy on send, a database write on every open, hidden rows from the search index backfill, a full JSON parse under trace logging, and a second disk write when restoring backup files. They count toward the upcoming release only once they are merged.</p>
+
+<h2>How the numbers were measured</h2>
+<ul>
+<li>The chat-history, chat-list and global-search figures are medians from debug-profile core builds on synthetic data; release builds are faster on both sides.</li>
+<li>The later measurements ran on Linux x86_64 with Node.js 24 (<code>node:sqlite</code> and worker threads) and Rust 1.100.1 release builds. Several are microbenchmarks of the changed step — a copy, a parse, a file move — not end-to-end app timings.</li>
+<li>The database-open measurement writes <code>PRAGMA user_version</code> in <code>node:sqlite</code>, which ignores <code>schema_version</code>; it takes the same page-1 write lock and WAL commit path.</li>
+<li>The PWA size figures compare build outputs, so that row has no speedup.</li>
+</ul>
+    </div>
+    <aside>
+      <h2>Where to read more</h2>
+      <p><strong><a href="/news/velta-core-469.html">Velta Core at 469 patches</a></strong></p>
+      <p><strong><a href="/core/">Velta Core map</a></strong></p>
+      <p><strong><a href="https://github.com/pbuzdin/velta-core">Standalone pbuzdin/velta-core repository</a></strong></p>
+      <p><strong><a href="/news/v1-5-17.html">Velta 1.5.17 release notes</a></strong></p>
+    </aside>
+<!-- CMS:END -->
+  </main>
+<footer>
+  <div>
+    <div>
+      <a class="brand" href="/"><img src="/v-logo.svg" alt="" width="32" height="32"> Velta</a>
+      <p class="motto">V for Velta</p>
+      <p>Encrypted chat through relays you choose, or straight across, device to device, when it should not sit on a server.</p>
+    </div>
+    <div>
+      <h2>On this site</h2>
+      <ul>
+        <li><a href="/#download">Download</a></li>
+        <li><a href="/#privacy">Privacy</a></li>
+        <li><a href="/#support">Support</a></li>
+        <li><a href="/#help">Help</a></li>
+        <li><a href="/news">News</a></li>
+        <li><a href="/about.html">About</a></li>
+        <li><a href="/developing.html">Developing</a></li>
+        <li><a href="/comparison.html">Compare</a></li>
+        <li><a href="/core/">Core</a></li>
+        <li><a href="/relay/">Relay</a></li>
+      </ul>
+    </div>
+    <div>
+      <h2>Project</h2>
+      <ul>
+        <li><a href="https://github.com/pbuzdin/velta">GitHub</a></li>
+        <li><a href="https://github.com/pbuzdin/velta/releases">All releases</a></li>
+        <li><a href="https://github.com/pbuzdin/velta/blob/master/LICENSE">GPL-3.0</a></li>
+        <li><a href="https://github.com/pbuzdin/velta/blob/master/README.md">README</a></li>
+        <li><a href="/admin/">Edit site</a></li>
+      </ul>
+    </div>
+  </div>
+  <p><span>Independent client. Not affiliated with the Delta Chat project.</span><span>GPL-3.0 · © 2026 Velta</span></p>
+</footer>
+  <script defer src="/js/site.js?v=9"></script>
+</body>
+</html>
