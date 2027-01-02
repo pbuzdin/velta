@@ -2901,6 +2901,49 @@ function syncChatCategoryBar() {
   }
 }
 
+// Longest increasing subsequence of current DOM positions (by target order):
+// elements on an LIS stay in place while only non-LIS rows are moved.
+function lisKeepItems(seq) {
+  const tails = [];
+  const tailPos = [];
+  const prev = new Array(seq.length).fill(-1);
+  for (let i = 0; i < seq.length; i++) {
+    const v = seq[i].domPos;
+    let lo = 0, hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tails[mid] < v) lo = mid + 1; else hi = mid;
+    }
+    tails[lo] = v;
+    if (lo > 0) prev[i] = tailPos[lo - 1];
+    tailPos[lo] = i;
+  }
+  const out = [];
+  for (let k = tailPos.length ? tailPos[tailPos.length - 1] : -1; k >= 0; k = prev[k]) out.push(seq[k].item);
+  return new Set(out);
+}
+
+function reconcileListOrder(list, items, anchor, kids) {
+  const domPos = new Map();
+  for (let i = 0; i < kids.length; i++) if (!domPos.has(kids[i])) domPos.set(kids[i], i);
+  const seq = [];
+  for (const el of items) if (domPos.has(el)) seq.push({ item: el, domPos: domPos.get(el) });
+  const keep = lisKeepItems(seq);
+  const want = new Set(items);
+  let ref = null;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const el = items[i];
+    if (keep.has(el)) { ref = el; continue; }
+    list.insertBefore(el, ref);
+    ref = el;
+  }
+  for (const child of Array.from(list.children || [])) {
+    if (child === anchor || want.has(child)) continue;
+    child.remove();
+  }
+  if (anchor) list.appendChild(anchor);
+}
+
 function renderChatList() {
   if (globalThis.__veltaAppEvaluating) { chatListRenderDeferred = true; return; }
   listCollapse?.refreshBadge();
@@ -2918,7 +2961,8 @@ function renderChatList() {
   // touches only the chats whose data actually changed.
   const existing = new Map();
   const ghosts = new Map();
-  for (const child of [...list.children]) {
+  const kids = Array.from(list.children || []);
+  for (const child of kids) {
     if (child.tagName === "VELTA-CHAT-ITEM") {
       const id = Number(child.getAttribute("chat-id"));
       if (visibleIds.has(id)) existing.set(id, child);
@@ -2975,17 +3019,12 @@ function renderChatList() {
   // showed as the chat list rerendering on any activity anywhere.
   const link = document.getElementById("archived-link");
   const anchor = link?.parentNode === list ? link : null;
-  const sameOrder = items.length === list.children.length - (anchor ? 1 : 0) &&
-    items.every((el, i) => list.children[i] === el);
+  const sameOrder = items.length === kids.length - (anchor ? 1 : 0) &&
+    items.every((el, i) => kids[i] === el);
   if (!sameOrder) {
-    anchor?.remove(); // syncArchivedLink() re-appends it last
-    let ref = list.firstChild;
-    for (const el of items) {
-      if (el === ref) { ref = ref.nextSibling; continue; }
-      list.insertBefore(el, ref); // move a displaced row or insert a fresh one
-    }
-    while (ref) { const next = ref.nextSibling; ref.remove(); ref = next; }
-    if (anchor) list.appendChild(anchor);
+    // Keyed LIS reconciliation: move only non-LIS displaced rows (not N-1
+    // siblings) and leave unchanged runs in place.
+    reconcileListOrder(list, items, anchor, kids);
   }
   if (!chats.length && !(archivedCount && state.chatCategory === "all" && !state.query)) {
     const empty = document.createElement("div");
@@ -3098,47 +3137,69 @@ function createChatItemGhost(chat) {
 // is cached, via a batched item fetch when the list is windowed (#682) — and
 // a full row that leaves the margin downgrades back to a ghost, so a
 // 1000-chat list keeps about a screen of DOM mounted instead of ~25k nodes.
+// Persistent observer: reconcile observed nodes by key instead of
+// disconnecting and re-observing all N rows on every chat-list event.
 let chatItemGhostIO = null;
+let chatItemObserved = new Set();
+let chatItemGhostList = null;
+function ghostIoUnobserve(el) {
+  if (!chatItemGhostIO) return;
+  chatItemGhostIO.unobserve?.(el);
+  chatItemObserved.delete(el);
+}
+function ghostIoObserve(el) {
+  if (!chatItemGhostIO || chatItemObserved.has(el)) return;
+  chatItemGhostIO.observe(el);
+  chatItemObserved.add(el);
+}
 function watchChatItemGhosts(list) {
-  if (typeof IntersectionObserver !== "function") return;
-  chatItemGhostIO?.disconnect();
-  const targets = [...(list.children || [])].filter(el =>
-    (el.tagName === "VELTA-CHAT-ITEM" || el.classList?.contains?.("chat-item-ghost"))
-    && el.getAttribute?.("chat-id") != null);
-  if (!targets.length) return;
-  chatItemGhostIO = new IntersectionObserver(entries => {
-    const needItems = [];
-    const chatById = new Map(state.chats.map(chat => [chat.id, chat]));
-    for (const entry of entries) {
-      const el = entry.target;
-      if (entry.isIntersecting) {
-        if (!el.classList?.contains?.("chat-item-ghost")) continue;
-        chatItemGhostIO.unobserve(el);
-        const chat = chatById.get(Number(el.getAttribute("chat-id")));
-        if (!chat) { el.remove(); continue; }
-        if (chat.ghost) { needItems.push(chat.id); continue; } // #682: fetch, then mount
-        const row = createChatItem(chat, chat.id === (state.pendingChatId ?? state.activeChatId));
-        el.replaceWith(row);
-        chatItemGhostIO.observe(row);
-      } else if (el.tagName === "VELTA-CHAT-ITEM") {
-        // Downgrade a far-off-screen row back to a placeholder. Skipped
-        // while the list is not on screen (a hidden view/tab reports every
-        // row as non-intersecting) and for the open chat's row.
-        if (listView !== "chats" || document.hidden) continue;
-        const id = Number(el.getAttribute("chat-id"));
-        if (id === (state.pendingChatId ?? state.activeChatId)) continue;
-        chatItemGhostIO.unobserve(el);
-        const ghost = createChatItemGhost({ id });
-        el.replaceWith(ghost);
-        chatItemGhostIO.observe(ghost);
-        // Windowed lists also drop the item data, so resume / tick refreshes
-        // stay O(visible): the ghost refetches on its next approach.
-        if (chatItemCache?.windowed) chatItemCache.byId.delete(id);
+  if (typeof IntersectionObserver !== "function" || !list) return;
+  if (!chatItemGhostIO || chatItemGhostList !== list) {
+    if (chatItemGhostIO) { chatItemGhostIO.disconnect(); chatItemObserved.clear(); }
+    chatItemGhostList = list;
+    chatItemGhostIO = new IntersectionObserver(entries => {
+      const needItems = [];
+      let chatById = null;
+      for (const entry of entries) {
+        const el = entry.target;
+        if (entry.isIntersecting) {
+          if (!el.classList?.contains?.("chat-item-ghost")) continue;
+          ghostIoUnobserve(el);
+          if (!chatById) chatById = new Map(state.chats.map(chat => [chat.id, chat]));
+          const chat = chatById.get(Number(el.getAttribute("chat-id")));
+          if (!chat) { el.remove(); continue; }
+          if (chat.ghost) { needItems.push(chat.id); continue; } // #682: fetch, then mount
+          const row = createChatItem(chat, chat.id === (state.pendingChatId ?? state.activeChatId));
+          el.replaceWith(row);
+          ghostIoObserve(row);
+        } else if (el.tagName === "VELTA-CHAT-ITEM") {
+          // Downgrade a far-off-screen row back to a placeholder. Skipped
+          // while the list is not on screen (a hidden view/tab reports every
+          // row as non-intersecting) and for the open chat's row.
+          if (listView !== "chats" || document.hidden) continue;
+          const id = Number(el.getAttribute("chat-id"));
+          if (id === (state.pendingChatId ?? state.activeChatId)) continue;
+          ghostIoUnobserve(el);
+          const ghost = createChatItemGhost({ id });
+          el.replaceWith(ghost);
+          ghostIoObserve(ghost);
+          // Windowed lists also drop the item data, so resume / tick refreshes
+          // stay O(visible): the ghost refetches on its next approach.
+          if (chatItemCache?.windowed) chatItemCache.byId.delete(id);
+        }
       }
-    }
-    if (needItems.length) hydrateChatItems(needItems);
-  }, { rootMargin: "600px 0px" });
-  for (const el of targets) chatItemGhostIO.observe(el);
+      if (needItems.length) hydrateChatItems(needItems);
+    }, { rootMargin: "600px 0px" });
+  }
+  const targets = new Set();
+  for (const el of list.children || []) {
+    if ((el.tagName === "VELTA-CHAT-ITEM" || el.classList?.contains?.("chat-item-ghost"))
+      && el.getAttribute?.("chat-id") != null) targets.add(el);
+  }
+  for (const el of [...chatItemObserved]) {
+    if (!targets.has(el)) ghostIoUnobserve(el);
+  }
+  for (const el of targets) ghostIoObserve(el);
 }
 const CHAT_ITEM_FULL_ROWS = 40;
 // Above this many chats a full refresh fetches items for the first screen
@@ -3168,10 +3229,11 @@ function hydrateChatItems(ids) {
       catch { continue; } // ghosts stay; a later render re-observes and retries
       if (!accountIsCurrent(epoch)) return;
       if (chatItemCache !== cache) continue; // a refresh replaced it; ghosts re-observe
+      const posById = new Map(state.chats.map((c, idx) => [c.id, idx]));
       for (const [id, chat] of fetched) {
         cache.byId.set(id, chat);
         if (!chat) continue;
-        const i = state.chats.findIndex(c => c.id === id);
+        const i = posById.get(id) ?? -1;
         if (i >= 0 && state.chats[i].ghost) state.chats[i] = chat;
       }
       if (listView !== "chats") continue;
