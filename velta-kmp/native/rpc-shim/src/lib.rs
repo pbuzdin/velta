@@ -1524,6 +1524,7 @@ mod tests {
     /// kill a later session.
     #[tokio::test]
     async fn stop_signal_is_per_start() {
+        let _app_lock_guard = app_lock_guard();
         let stop = Arc::new(tokio::sync::Notify::new());
         *STOP.write().expect("stop lock") = Some(stop.clone());
         let waiter = {
