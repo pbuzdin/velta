@@ -80,6 +80,8 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
         "core shim missing — build native/rpc-shim (README) and copy into jniLibs"
 
     override fun stopRpcServer() {
+        // Lock/core stop also drops the decrypted webxdc archive cache from RAM.
+        org.velta.kmp.ui.clearCachedWebxdcArchive()
         if (RpcShim.available) RpcShim.stopCoreOnce()
         else org.velta.kmp.ui.BlobUnseal.wipeScratch()
     }
