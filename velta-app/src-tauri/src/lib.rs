@@ -170,19 +170,18 @@ fn get_db_key_issue() -> Option<&'static str> {
 
 // ---- Storage mode & non-destructive migration (#889) ----------------------
 
+// Runs off the UI thread (Android sync commands execute on the main thread)
+// and serves cached results until wrap/mode/legacy mutations invalidate it.
 #[tauri::command]
-fn get_storage_status(app: tauri::AppHandle) -> serde_json::Value {
+async fn get_storage_status(app: tauri::AppHandle) -> Result<serde_json::Value, String> {
+    tauri::async_runtime::spawn_blocking(move || storage_status_blocking(app))
+        .await
+        .map_err(|e| e.to_string())
+}
+
+fn storage_status_blocking(app: tauri::AppHandle) -> serde_json::Value {
     let dir = accounts_dir(&app);
-    let mode = db_key::storage_mode(&dir);
-    let has_encrypted = db_key::has_encrypted_profiles(&dir);
-    let legacy = db_key::legacy_encrypted_info(&dir);
-    serde_json::json!({
-        "mode": mode.as_str(),
-        "has_encrypted": has_encrypted,
-        "legacy": legacy,
-        // #916: plaintext storage is retired — no conversion into standard mode.
-        "can_convert": false,
-    })
+    db_key::storage_status_json(&dir)
 }
 
 const PLAINTEXT_STORAGE_RETIRED: bool = true;
