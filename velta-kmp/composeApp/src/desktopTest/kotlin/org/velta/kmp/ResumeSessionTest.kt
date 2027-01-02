@@ -58,9 +58,10 @@ open class ScriptedRpcTransport(private val script: Map<String, String>) : RpcTr
             // #799. Cores without the windowed page answer method-not-found;
             // an unscripted call would hang the open instead of falling back.
             "get_chat_history_page" to "ERROR:method not found",
-            // #799. Same fallback contract as the history page: an unscripted
-            // call must answer, or loadChats hangs instead of using the two calls.
-            "get_chatlist_page" to "ERROR:method not found",
+            // Same fallback contract as the history page: an unscripted
+            // get_chatlist_all call must answer, or loadChats hangs instead of
+            // falling back to chatlistEntries + chatlistItems.
+            "get_chatlist_all" to "ERROR:method not found",
             // #1011. Same contract: cores without the index / storage ops answer
             // method-not-found; an unscripted call would hang the jump or profile.
             "get_chat_message_index" to "ERROR:method not found",
@@ -318,22 +319,17 @@ class ResumeSessionTest {
         }
     }
 
-    /** #799: page returns first-screen items; KMP batch-loads remaining rows in order. */
+    /** Full-list load uses one get_chatlist_all call with zero missing-rows batch. */
     @Test
-    fun chatListPageBatchLoadsRowsBeyondFirstScreen() = runBlocking {
+    fun chatListUsesOneGetChatlistAllCallWithoutMissingBatch() = runBlocking {
         val item5 = """{"kind":"ChatListItem","id":5,"name":"Five","summaryText2":"x","lastUpdated":10,"freshMessageCounter":0}"""
         val item6 = """{"kind":"ChatListItem","id":6,"name":"Six","summaryText2":"y","lastUpdated":20,"freshMessageCounter":0}"""
-        val item7 = """{"kind":"ChatListItem","id":7,"name":"Seven","summaryText2":"z","lastUpdated":30,"freshMessageCounter":0}"""
-        val page = """{"ids":[7,6,5],"items":{"5":$item5}}"""
-        val batch = """{"7":$item7,"6":$item6}"""
+        val all = """{"ids":[6,5],"items":{"5":$item5,"6":$item6}}"""
         val transport = ScriptedRpcTransport(
-            CONNECT_CHAT_SCRIPT + mapOf(
-                "get_chatlist_page" to page,
-                "get_chatlist_items_by_entries" to batch,
-            ),
+            CONNECT_CHAT_SCRIPT + mapOf("get_chatlist_all" to all),
         )
         val platform = object : CorePlatform {
-            override fun accountsDir(): String = "/tmp/velta-kmp-chatlist-page-batch"
+            override fun accountsDir(): String = "/tmp/velta-kmp-chatlist-all-one"
             override fun spawnRpcServer(accountsDir: String): RpcTransport = transport
         }
         val scope = testScope()
@@ -341,29 +337,32 @@ class ResumeSessionTest {
         try {
             model.connect()
             withTimeout(10_000) {
-                while (model.chats.size < 3) yield()
+                while (model.chats.size < 2) yield()
             }
-            assertEquals(listOf(7L, 6L, 5L), model.chats.map { it.id })
-            assertEquals(listOf("Seven", "Six", "Five"), model.chats.map { it.name })
-            // loadChats also launches loadArchivedChats which uses the same scripted page; assert
-            // every batch call loads all missing rows [7,6] together and never re-fetches item 5.
-            val batchCalls = transport.requests.filter { "\"get_chatlist_items_by_entries\"" in it }
-            assertTrue(batchCalls.isNotEmpty(), "expected batched load of missing rows")
-            assertTrue(batchCalls.all { "[7,6]" in it }, "batch calls must load [7,6] together: $batchCalls")
+            assertEquals(listOf(6L, 5L), model.chats.map { it.id })
+            assertEquals(listOf("Six", "Five"), model.chats.map { it.name })
+            assertTrue(transport.requests.any { "\"get_chatlist_all\"" in it })
+            assertFalse(transport.requests.any { "\"get_chatlist_page\"" in it })
+            assertFalse(transport.requests.any { "\"get_chatlist_items_by_entries\"" in it }, "no eager missing batch after get_chatlist_all")
         } finally {
             scope.cancel()
         }
     }
 
-    /** #799: a core with get_chatlist_page loads the list in that one call. */
+    /** Core without get_chatlist_all: falls back to entries + one plain batch, no page pre-call. */
     @Test
-    fun chatListUsesOnePageCallWhenTheCoreHasIt() = runBlocking {
-        val page = """{"ids":[5],"items":{"5":{"kind":"ChatListItem","id":5,"name":"Test Chat","summaryText2":"x","lastUpdated":1,"freshMessageCounter":0}}}"""
+    fun chatListFallsBackToEntriesAndBatchWhenChatlistAllMissing() = runBlocking {
+        val item5 = """{"kind":"ChatListItem","id":5,"name":"Five","summaryText2":"x","lastUpdated":10,"freshMessageCounter":0}"""
+        val item6 = """{"kind":"ChatListItem","id":6,"name":"Six","summaryText2":"y","lastUpdated":20,"freshMessageCounter":0}"""
         val transport = ScriptedRpcTransport(
-            CONNECT_CHAT_SCRIPT + mapOf("get_chatlist_page" to page),
+            CONNECT_CHAT_SCRIPT + mapOf(
+                // DEFAULT_ANSWERS answers get_chatlist_all with ERROR:method not found.
+                "get_chatlist_entries" to "[6,5]",
+                "get_chatlist_items_by_entries" to "{\"6\":$item6,\"5\":$item5}",
+            ),
         )
         val platform = object : CorePlatform {
-            override fun accountsDir(): String = "/tmp/velta-kmp-chatlist-page"
+            override fun accountsDir(): String = "/tmp/velta-kmp-chatlist-all-fallback"
             override fun spawnRpcServer(accountsDir: String): RpcTransport = transport
         }
         val scope = testScope()
@@ -371,12 +370,13 @@ class ResumeSessionTest {
         try {
             model.connect()
             withTimeout(10_000) {
-                while (model.screen != AppModel.Screen.ChatList) yield()
+                while (model.chats.size < 2) yield()
             }
-            assertEquals("Test Chat", model.chats.first().name)
-            assertTrue(transport.requests.any { "\"get_chatlist_page\"" in it })
-            assertFalse(transport.requests.any { "\"get_chatlist_entries\"" in it })
-            assertFalse(transport.requests.any { "\"get_chatlist_items_by_entries\"" in it })
+            assertEquals(listOf("Six", "Five"), model.chats.map { it.name })
+            assertTrue(transport.requests.any { "\"get_chatlist_all\"" in it })
+            assertFalse(transport.requests.any { "\"get_chatlist_page\"" in it })
+            val batchCalls = transport.requests.filter { "\"get_chatlist_items_by_entries\"" in it }
+            assertTrue(batchCalls.isNotEmpty(), "fallback batch items call ran")
         } finally {
             scope.cancel()
         }

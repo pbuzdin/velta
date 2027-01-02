@@ -222,7 +222,7 @@ pub struct RenderedMessage {
 ///
 /// Encrypts and signs the message if necessary.
 pub(crate) fn render_queued_mail(
-    queued_mail: QueuedMail,
+    queued_mail: &QueuedMail,
     public_key: &SignedPublicKey,
     secret_key: &SignedSecretKey,
     from_addr: String,
@@ -239,6 +239,8 @@ pub(crate) fn render_queued_mail(
         sent_to: _,
         bcc_self: _,
     } = queued_mail;
+    let (should_attach_pubkey, should_compress, should_sign) =
+        (*should_attach_pubkey, *should_compress, *should_sign);
 
     let mut inner_headers: Vec<u8> = Vec::new();
     let mut outer_headers: Vec<u8> = Vec::new();
@@ -250,7 +252,7 @@ pub(crate) fn render_queued_mail(
         value.write_header(headers, name.len());
     }
 
-    let from_header = new_address_with_name(&display_name, from_addr.clone());
+    let from_header = new_address_with_name(display_name, from_addr.clone());
     add_header(b"From: ", &from_header, &mut inner_headers);
 
     if is_encrypted {
@@ -335,7 +337,7 @@ pub(crate) fn render_queued_mail(
 
     if is_encrypted {
         // Copy not protected headers to outer headers.
-        let (parsed_headers, _index) = mailparse::parse_headers(&raw_message)?;
+        let (parsed_headers, _index) = mailparse::parse_headers(raw_message)?;
         for parsed_header in parsed_headers {
             let original_header_name = parsed_header.get_key();
             let header_name = original_header_name.to_lowercase();
@@ -375,7 +377,7 @@ pub(crate) fn render_queued_mail(
     let sign_key = if should_sign { Some(secret_key) } else { None };
 
     let message = match encryption {
-        QueuedEncryption::No => raw_message,
+        QueuedEncryption::No => raw_message.clone(),
         QueuedEncryption::Asymmetric { encryption_pubkeys } => {
             let mut full_raw_message = inner_headers.clone();
             full_raw_message.extend(raw_message);
@@ -393,7 +395,7 @@ pub(crate) fn render_queued_mail(
             // even for a single-device setup,
             // to not reveal if we have a multi-device setup to contacts.
             let mut encryption_keyring = vec![public_key.clone()];
-            encryption_keyring.extend(encryption_pubkeys);
+            encryption_keyring.extend(encryption_pubkeys.iter().cloned());
 
             let encrypted = crate::pgp::pk_encrypt(
                 crate::pgp::pgp_time(),
@@ -414,7 +416,7 @@ pub(crate) fn render_queued_mail(
             let encrypted = crate::pgp::symm_encrypt_message(
                 full_raw_message,
                 sign_key,
-                shared_secret,
+                shared_secret.clone(),
                 should_compress,
             )?;
 
@@ -427,7 +429,7 @@ pub(crate) fn render_queued_mail(
     full_message.extend(message);
     Ok(RenderedEmail {
         message: String::from_utf8_lossy(&full_message).to_string(),
-        rfc724_mid,
+        rfc724_mid: rfc724_mid.clone(),
     })
 }
 
@@ -441,7 +443,7 @@ pub(crate) async fn render_queued_mail_with_context(
     let public_key = crate::key::load_self_public_key(context).await?;
     let secret_key = crate::key::load_self_secret_key(context).await?;
 
-    let rendered_mail = render_queued_mail(queued_mail, &public_key, &secret_key, from_addr)?;
+    let rendered_mail = render_queued_mail(&queued_mail, &public_key, &secret_key, from_addr)?;
     Ok(rendered_mail)
 }
 

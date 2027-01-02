@@ -293,8 +293,9 @@ Extracted from AGENTS.md §5.1: the per-file map of `app/` (every `app/js/*` mod
   original text; not P2P — `local-chat`'s proxy would fall through to the
   wrong id space). Display-truncated plain text (`hasHtml` true via
   `truncated_text`, #1095) IS editable: core `mime_modified` guard lets it
-  through, `MessageObject.fullText` carries full DB text and `_setEdit` prefills
-  `editPrefillText(m)` (`fullText` else `text`) — never the `[...]` preview.
+  through, `MessageObject.textTruncated` marks truncated plain text and `_setEdit`
+  awaits `core.getMessageFullText(id)` (`get_message_full_text` RPC) before
+  prefilling `editPrefillText(m, full)` — never the `[...]` preview.
   HTML-modified mail (`mime_modified`) stays uneditable. Caption edits: own image/gif/video/audio/voice/file/vcard
   messages WITH a caption are editable (text only; the attachment is kept,
   "edited" marker + in-place re-render as for text). Core refuses

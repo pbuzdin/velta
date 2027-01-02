@@ -953,6 +953,35 @@ impl CommandApi {
         Ok(ChatListPage { ids, items })
     }
 
+    /// Ordered ids plus ALL chat-list items hydrated in batched SQL chunks in one call.
+    ///
+    /// Full-list callers use this instead of a first-screen `get_chatlist_page`
+    /// round trip immediately followed by `get_chatlist_items_by_entries` for
+    /// every remaining id. `get_chatlist_page` stays for callers that hydrate on
+    /// demand. Item SQL is chunked internally by `get_chat_list_items_batch`.
+    async fn get_chatlist_all(
+        &self,
+        account_id: u32,
+        list_flags: Option<u32>,
+        query_string: Option<String>,
+        query_contact_id: Option<u32>,
+    ) -> Result<ChatListPage> {
+        let ctx = self.get_context(account_id).await?;
+        let list = Chatlist::try_load(
+            &ctx,
+            list_flags.unwrap_or(0) as usize,
+            query_string.as_deref(),
+            query_contact_id.map(ContactId::new),
+        )
+        .await?;
+        let mut ids: Vec<u32> = Vec::with_capacity(list.len());
+        for i in 0..list.len() {
+            ids.push(list.get_chat_id(i)?.to_u32());
+        }
+        let items = get_chat_list_items_batch(&ctx, &ids).await;
+        Ok(ChatListPage { ids, items })
+    }
+
     // ---------------------------------------------
     //  chat
     // ---------------------------------------------
@@ -1833,7 +1862,34 @@ impl CommandApi {
             .map(|id| id.to_u32()))
     }
 
+    /// Velta #1161 batch: resolves up to 256 group refs in one call, hashing each
+    /// group `grpid` once instead of per ref. Returns `{ "<8 lowercase hex>": chat_id }`
+    /// for found non-blocked groups only (same oldest-id tie-break as find_chat_by_ref).
+    async fn find_chats_by_refs(
+        &self,
+        account_id: u32,
+        refs: Vec<String>,
+    ) -> Result<HashMap<String, u32>> {
+        let ctx = self.get_context(account_id).await?;
+        let refs: Vec<String> = refs.into_iter().take(256).collect();
+        let found = chat::find_chats_by_refs(&ctx, &refs).await?;
+        Ok(found.into_iter().map(|(h, id)| (h, id.to_u32())).collect())
+    }
+
     /// Returns additional information for single message.
+    /// Full DB plain text of one message for Edit prefill, or `null` when missing
+    /// or HTML-modified (`mime_modified`). Fetched on demand for `textTruncated`
+    /// rows so history pages never duplicate long bodies in every `MessageObject`.
+    async fn get_message_full_text(
+        &self,
+        account_id: u32,
+        message_id: u32,
+    ) -> Result<Option<String>> {
+        let ctx = self.get_context(account_id).await?;
+        let msg = Message::load_from_db_optional(&ctx, MsgId::new(message_id)).await?;
+        Ok(msg.and_then(|m| m.editable_full_text().map(str::to_owned)))
+    }
+
     async fn get_message_info_object(
         &self,
         account_id: u32,
