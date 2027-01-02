@@ -19,6 +19,7 @@ import kotlinx.coroutines.job
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withTimeoutOrNull
 import org.velta.kmp.AppHolder
+import org.velta.kmp.push.AndroidPushBridge
 import org.velta.kmp.ui.BackgroundPolicy
 import org.velta.kmp.ui.FETCH_NOTIFY_GRACE_MS
 import java.util.concurrent.ConcurrentHashMap
@@ -42,7 +43,7 @@ class PushFetchJob : JobService() {
         val job = scope.launch(start = CoroutineStart.LAZY) {
             val self = currentCoroutineContext().job
             val model by lazy { AppHolder.obtain(applicationContext) }
-            var done = false
+            var anyDone = false
             var passes = 0
             gate.runPasses(
                 self,
@@ -50,8 +51,20 @@ class PushFetchJob : JobService() {
                 onFinished = { reschedule ->
                     if (running.remove(key, self)) jobFinished(params, reschedule)
                 },
+                beforeComplete = {
+                    if (anyDone && gate.isCurrent(self)) {
+                        // Stamp last_push_ms only after a completed fetch and
+                        // commit() synchronously BEFORE releasing job slot / wake lock.
+                        AndroidPushBridge.prefs(applicationContext)
+                            .edit()
+                            .putLong(AndroidPushBridge.KEY_LAST_PUSH, System.currentTimeMillis())
+                            .commit()
+                        // Grace ONCE after last pass (never per pass, never after stop).
+                        delay(FETCH_NOTIFY_GRACE_MS)
+                    }
+                },
             ) {
-                done = try {
+                val passDone = try {
                     withTimeoutOrNull(BackgroundPolicy.JOB_MAX_MS) {
                         model.catchUpFetch("push", push = true)
                     } ?: false
@@ -59,10 +72,10 @@ class PushFetchJob : JobService() {
                     Log.w(TAG, "push fetch failed: $t")
                     false
                 }
-                if (done) delay(FETCH_NOTIFY_GRACE_MS)
+                if (passDone) anyDone = true
                 passes++
             }
-            Log.d(TAG, "push fetch: finished (done=$done, passes=$passes)")
+            Log.d(TAG, "push fetch: finished (done=$anyDone, passes=$passes)")
         }
         running[key] = job
         gate.register(job)
