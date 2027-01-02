@@ -1069,7 +1069,14 @@ where
         let prev = prev_path(exe);
         if let Err(e) = rename(&staged, &prev) {
             let _ = fs::remove_file(&staged);
-            return Err(e).with_context(|| format!("cannot save {}", prev.display()));
+            // Post-swap failure: the new binary is ALREADY installed and the
+            // old `.prev` (if any) is still intact. Returning Err here told
+            // the user the update failed although `exe` was replaced. Warn
+            // and report success instead.
+            eprintln!(
+                "warning: new binary installed, but could not save previous version to {}: {e:#}",
+                prev.display()
+            );
         }
     }
     Ok(())
@@ -1842,6 +1849,34 @@ mod tests {
         replace_executable(&exe, b"v3").unwrap();
         assert_eq!(fs::read(&exe).unwrap(), b"v3");
         assert_eq!(fs::read(&prev).unwrap(), b"v2");
+    }
+
+    #[test]
+    fn prev_save_failure_after_swap_returns_ok_and_keeps_installed_exe() {
+        let dir = tempfile::tempdir().unwrap();
+        let exe = temp_exe(dir.path());
+        let prev = prev_path(&exe);
+        fs::write(&exe, b"v2").unwrap();
+        fs::write(&prev, b"v1").unwrap();
+
+        let res = replace_executable_with(&exe, b"v3", &|from, to| {
+            if to == prev {
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::PermissionDenied,
+                    "prev locked",
+                ));
+            }
+            fs::rename(from, to)
+        });
+        assert!(res.is_ok(), "post-swap .prev failure must not fail update: {res:?}");
+        assert_eq!(fs::read(&exe).unwrap(), b"v3", "new binary installed");
+        assert_eq!(fs::read(&prev).unwrap(), b"v1", "old .prev untouched on failed save");
+        let leftovers: Vec<_> = fs::read_dir(dir.path())
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|n| n.starts_with(".velta-prev-") || n.starts_with(".velta-update-"))
+            .collect();
+        assert!(leftovers.is_empty(), "staging temp files left: {leftovers:?}");
     }
 
     #[test]
