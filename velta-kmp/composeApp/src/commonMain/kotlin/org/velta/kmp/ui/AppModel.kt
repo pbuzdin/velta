@@ -41,6 +41,8 @@ import org.velta.kmp.core.showStorageConvert
 import org.velta.kmp.core.showStorageDelete
 import org.velta.kmp.core.showStorageOptIn
 
+private const val MSG_DELETE_WIPE_DEBOUNCE_MS: Long = 300L
+
 /**
  * P2 application state: connect, RESUME a persisted account (the core's
  * accounts dir is the storage — no app-level settings), login fallback,
@@ -1445,6 +1447,7 @@ class AppModel(
         synchronized(lockGate) {
             if (locked || !lockRootOn()) return
             locked = true
+            platform.setNativeAppLocked(true)
             unlockDuringLock = false
             val myLock = ++lockSeq
             status = "locked"
@@ -1979,6 +1982,7 @@ class AppModel(
                     coreVersion = (info["deltachat_core_version"]?.toString() ?: "?").trim('"')
                     connected = true
                     locked = false
+                    platform.setNativeAppLocked(false)
                 }
 
                 resumeSession(veltaCore)
@@ -2061,28 +2065,47 @@ class AppModel(
         }
     }
 
-    /** Deliberate teardown (service destroyed): drop the client and stop the
-     * platform core. The next connect() starts fresh. */
+    private val unsealWipeLock = Any()
+    private var unsealWipeJob: Job? = null
+
+    /** Coalesce a burst/expiry batch of MsgDeleted events into one wipe after quiet. */
+    private fun scheduleCoalescedUnsealWipe() {
+        synchronized(unsealWipeLock) {
+            unsealWipeJob?.cancel()
+            unsealWipeJob = scope.launch {
+                delay(MSG_DELETE_WIPE_DEBOUNCE_MS)
+                platform.wipeUnsealedMediaCache()
+            }
+        }
+    }
+
+    /** Deliberate teardown (service destroyed / lock): drop the client and stop
+     * the platform core. The next connect() starts fresh. State/generation swap
+     * happens under coreGate; blocking close, Loop/Dash stop, RPC server stop and
+     * scratch wipe run outside coreGate. Loop/Dash stop BEFORE RPC server wipe so
+     * workers holding cached keys are stopped before scratch is deleted. */
     fun shutdownCore() {
-        // Release connect()'s guard and invalidate any in-flight connect coroutine
-        // BEFORE stopRpcServer()/status writes: an unlock right after lock teardown
-        // must not be dropped by a stale `connecting` flag or clobbered by its finally.
-        // Bump generation, drop the core, mark disconnected and stop the platform
-        // server in one critical section: no concurrent connect() can slip in
-        // between clear and stop, see stale `connected`, or lose its new core to
-        // this stopRpcServer().
-        synchronized(coreGate) {
+        val previousCore = synchronized(coreGate) {
             connectGen++
             connecting = false
-            core?.raw?.close()
+            val prev = core
             core = null
             transport = null
             connected = false
             status = "core stopped"
-            platform.stopRpcServer()
+            prev
+        }
+        synchronized(unsealWipeLock) {
+            unsealWipeJob?.cancel()
+            unsealWipeJob = null
+        }
+        try {
+            previousCore?.raw?.close()
+        } catch (_: Throwable) {
         }
         stopLoopQuiet()
         stopDashQuiet()
+        platform.stopRpcServer()
         platform.dropDek()
         if (platform.isAppLocked()) {
             // A locked process holds no queue text either.
@@ -4925,6 +4948,7 @@ class AppModel(
             unlockDuringLock = true
             if (lockTearingDown) lockTeardown else null
         }
+        platform.setNativeAppLocked(false)
         if (pending == null) {
             // Either the lock teardown already finished, or it has not
             // committed yet and will now skip the stop: the core is still up.
@@ -5031,7 +5055,10 @@ class AppModel(
         appLockOn = platform.isAppLockOn()
         pinLockOn = platform.pinLockOn()
         // A PIN file is a lock root even when the biometric flag is off.
-        if (!lockRootOn()) locked = false
+        if (!lockRootOn()) {
+            locked = false
+            platform.setNativeAppLocked(false)
+        }
     }
 
     /** connect() + wait until the attempt has settled; for non-UI entry points.
@@ -7963,6 +7990,7 @@ class AppModel(
         val veltaCore = attachCore(spawned)
         connected = true
         locked = false
+        platform.setNativeAppLocked(false)
         stayOnStorage = true
         runCatching { resumeSession(veltaCore) }
         stayOnStorage = false
@@ -8726,10 +8754,14 @@ class AppModel(
             "MsgsChanged", "MsgDelivered", "MsgFailed", "MsgRead", "MsgReadCountChanged",
             -> if (forCurrent) scheduleMsgUpdate(chatId, event.msgId())
             "MsgDeleted" -> {
-                // Decrypted copies live outside core's blobdir: drop them even
-                // for background chats (disappearing timers delete there too).
-                platform.wipeUnsealedMediaCache()
-                if (forCurrent) scheduleMsgUpdate(chatId, event.msgId())
+                // Decrypted copies live outside core's blobdir: drop them for
+                // current-account deletes (incl. background-chat timers), but
+                // coalesce an expiry batch into ONE wipe per quiet window and
+                // do not wipe for other accounts' events.
+                if (forCurrent) {
+                    scheduleCoalescedUnsealWipe()
+                    scheduleMsgUpdate(chatId, event.msgId())
+                }
             }
             // #851: reactions also diff the notice store (self skipped there).
             "ReactionsChanged", "IncomingReaction",

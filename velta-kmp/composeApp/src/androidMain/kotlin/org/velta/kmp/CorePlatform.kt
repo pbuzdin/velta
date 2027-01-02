@@ -115,7 +115,7 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
     override fun openDash(accountsDir: String): RpcTransport? {
         if (!dashAvailable()) return null
         return try {
-            val code = RpcShim.startDashOnce(accountsDir)
+            val code = RpcShim.startDashOnce(accountsDir, context.cacheDir.absolutePath)
             if (code <= 0) null else JniDashTransport()
         } catch (t: Throwable) {
             println("velta-kmp: dash start threw: $t")
@@ -159,6 +159,10 @@ class AndroidCorePlatform(private val context: Context) : CorePlatform {
         } catch (t: Throwable) {
             println("velta-kmp: dash stop threw: $t")
         }
+    }
+
+    override fun setNativeAppLocked(locked: Boolean) {
+        RpcShim.setAppLockedSafe(locked)
     }
 
     override fun isAppLocked(): Boolean {
