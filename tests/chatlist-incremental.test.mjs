@@ -46,14 +46,14 @@ test("getChatList keeps the core's entry order on top of ids + items", async () 
   assert.deepEqual((await core.getChatList()).map(c => c.name), ["three", "one", "two"]);
 });
 
-test("getChatList uses get_chatlist_page and skips the two-call path (#799)", async () => {
+test("getChatList uses get_chatlist_all in one call — no page pre-call, no missing batch", async () => {
   const calls = [];
   class Probe extends JsonRpcCore {
     async _call(method, ...args) {
       calls.push([method, ...args]);
-      if (method === "get_chatlist_page") {
+      if (method === "get_chatlist_all") {
         return {
-          ids: [3, 1],
+          ids: [3, 1, 9],
           items: { 3: listItem(3, "three"), 1: listItem(1, "one"), 9: { kind: "ArchiveLink" } },
         };
       }
@@ -63,15 +63,15 @@ test("getChatList uses get_chatlist_page and skips the two-call path (#799)", as
   const core = new Probe();
   core.accountId = 7;
   assert.deepEqual((await core.getChatList({ archived: true })).map(c => c.name), ["three", "one"]);
-  assert.deepEqual(calls, [["get_chatlist_page", 7, 1, null, null]]);
+  assert.deepEqual(calls, [["get_chatlist_all", 7, 1, null, null]]);
 });
 
-test("getChatList batch-loads rows not hydrated in get_chatlist_page items", async () => {
+test("getChatList batch-loads rows missing from get_chatlist_all items defensively", async () => {
   const calls = [];
   class Probe extends JsonRpcCore {
     async _call(method, ...args) {
       calls.push([method, ...args]);
-      if (method === "get_chatlist_page") {
+      if (method === "get_chatlist_all") {
         return {
           ids: [3, 1, 2, 8],
           items: {
@@ -92,24 +92,21 @@ test("getChatList batch-loads rows not hydrated in get_chatlist_page items", asy
   assert.deepEqual(list.map(c => c.name), ["three", "one", "two"]);
   assert.deepEqual(list.map(c => c.id), [3, 1, 2]);
   assert.deepEqual(calls, [
-    ["get_chatlist_page", 7, null, null, null],
+    ["get_chatlist_all", 7, null, null, null],
     ["get_chatlist_items_by_entries", 7, [1, 2]],
   ], "ArchiveLink already in items is not refetched; only missing ids batched");
 });
 
-test("getChatList does not refetch first-screen error rows", async () => {
+test("getChatList does not refetch error rows from get_chatlist_all", async () => {
   const calls = [];
   class Probe extends JsonRpcCore {
     async _call(method, ...args) {
       calls.push([method, ...args]);
-      if (method === "get_chatlist_page") {
+      if (method === "get_chatlist_all") {
         return {
           ids: [3, 6],
-          items: { 6: { kind: "Error", id: 6, error: "boom" } },
+          items: { 3: listItem(3, "three"), 6: { kind: "Error", id: 6, error: "boom" } },
         };
-      }
-      if (method === "get_chatlist_items_by_entries") {
-        return { 3: listItem(3, "three") };
       }
       return null;
     }
@@ -117,14 +114,14 @@ test("getChatList does not refetch first-screen error rows", async () => {
   const core = new Probe();
   core.accountId = 7;
   assert.deepEqual((await core.getChatList()).map(c => c.id), [3]);
-  assert.deepEqual(calls[1], ["get_chatlist_items_by_entries", 7, [3]]);
+  assert.deepEqual(calls, [["get_chatlist_all", 7, null, null, null]]);
 });
 
-test("getChatList falls back when get_chatlist_page is missing", async () => {
+test("getChatList falls back to entries + plain batch (no get_chatlist_page) when get_chatlist_all is missing", async () => {
   const { core, calls } = probe({ 1: listItem(1, "one"), 2: listItem(2, "two"), 3: listItem(3, "three") });
   core._call = async (method, ...args) => {
     calls.push([method, ...args]);
-    if (method === "get_chatlist_page") throw new Error("Unexpected RPC: get_chatlist_page");
+    if (method === "get_chatlist_all") throw new Error("Unexpected RPC: get_chatlist_all");
     if (method === "get_chatlist_entries") return [3, 1, 2];
     if (method === "get_chatlist_items_by_entries") {
       return { 1: listItem(1, "one"), 2: listItem(2, "two"), 3: listItem(3, "three") };
@@ -133,7 +130,17 @@ test("getChatList falls back when get_chatlist_page is missing", async () => {
   };
   assert.deepEqual((await core.getChatList()).map(c => c.name), ["three", "one", "two"]);
   assert.deepEqual((await core.getChatList()).map(c => c.id), [3, 1, 2]);
-  assert.equal(calls.filter(c => c[0] === "get_chatlist_page").length, 1, "missing method is remembered");
+  assert.equal(calls.filter(c => c[0] === "get_chatlist_all").length, 1, "missing method is remembered");
+  assert.equal(calls.filter(c => c[0] === "get_chatlist_page").length, 0, "never probes 50-item page for full list");
+  assert.equal(calls.filter(c => c[0] === "get_chatlist_entries").length, 2);
+});
+
+test("getChatList does not fall back on real RPC failure from get_chatlist_all", async () => {
+  const core = new JsonRpcCore();
+  core.accountId = 7;
+  core._call = async () => { throw new Error("database locked"); };
+  await assert.rejects(() => core.getChatList({}), /database locked/);
+  assert.equal(core._noChatListAll, undefined, "transient failure does not stick method-missing flag");
 });
 
 test("ChatlistChanged / ChatlistItemChanged surface as chat-list events (and still invalidate)", async () => {
