@@ -1139,6 +1139,7 @@ dependencies = [
  "web-sys",
  "webpki-roots 1.0.12",
  "ws_stream_wasm",
+ "zeroize",
 ]
 
 [[package]]

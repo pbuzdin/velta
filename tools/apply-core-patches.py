@@ -24903,9 +24903,9 @@ async fn test_velta_fetch_batch_flushes_non_fresh_msgs_changed() {
         id='#1180 encrypted backup short-read detection (core/Cargo.toml, hunk 1)',
         file='core/Cargo.toml',
         applied='zeroize = "1"\n',
-        anchor='webpki-roots = "1.0.10"\n\n',
+        anchor='[dependencies]\ndeltachat_derive = { path = "./deltachat_derive" }\n',
         where='replace',
-        text='webpki-roots = "1.0.10"\nzeroize = "1"\n\n',
+        text='[dependencies]\nzeroize = "1"\ndeltachat_derive = { path = "./deltachat_derive" }\n',
     ),
     dict(
         id='#1180 encrypted backup short-read detection (core/Cargo.lock, hunk 1)',

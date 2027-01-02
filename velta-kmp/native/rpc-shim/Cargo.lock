@@ -1440,6 +1440,7 @@ dependencies = [
  "velta-attachment",
  "walkdir",
  "webpki-roots 1.0.12",
+ "zeroize",
 ]
 
 [[package]]
