@@ -1262,3 +1262,10 @@ quilt 475 ops / 64 files.
 ## #1214 — bounded newest-first message search SQL and RPC (Refs #1214)
 
 **Status: patched locally (quilt ops "#1214 ...", 3 ops in already-quilted `context.rs`, `context_tests.rs`, `deltachat-jsonrpc/src/api.rs`).** Additive `search_messages_bounded` / `Context::search_msgs_bounded` returns at most `min(limit, 1000)` newest-first ids using SQL `LIMIT` (trigram FTS prefilter for >=3-char literals; `(chat_id, timestamp, id)` newest-first scan for 2-char/wildcard chat queries, `id DESC` global). `search_messages` is unchanged for KMP/CLI/desktop. Web `rpc-core.searchMessages` uses the bounded page, falls back on `-32601` (fixing the global `slice(-limit).reverse()` oldest-of-1000 inversion), and supports `AbortSignal` local waiter cancellation that skips stale `get_messages`. `openChatSearch` aborts prior runs on keystroke and modal close. Tests: `test_velta_search_msgs_bounded`, `tests/search-bounded.test.mjs`.
+
+## #1164 follow-up — sending borrows the queued mail instead of cloning it (Refs #1165, #1164)
+**Status: patched locally (quilt ops "#1164 ... (mimefactory.rs)", 9 new ops in `mimefactory.rs`; the #1164 `smtp.rs` ops and the MDN call in the #896 `smtp.rs` whole-file op updated).** #1164 kept the `QueuedMail` so failover can render it again, but `render_queued_mail` took it by value, so `send_msg_to_smtp` cloned the whole `QueuedMail`, including `raw_message` with attachments, on every send, and `VeltaRendered::for_connection` cloned it again on each failover re-render.
+- **`mimefactory.rs`:** `render_queued_mail(queued_mail: &QueuedMail, ...)`. The unencrypted path copies `raw_message` once into the output (it was moved before), the encrypted paths append the borrowed bytes as before, and `rfc724_mid`, the recipient keys and the broadcast secret are cloned (small). The test helper passes `&queued_mail`.
+- **`smtp.rs`:** `send_msg_to_smtp` passes `&queued_mail`, `for_connection` passes `self.queued_mail`, and the MDN send passes `&queued_mdn`.
+- Test: `smtp::smtp_tests::test_velta_failover_rerenders_from_for_next_relay` and the SMTP and mimefactory tests pass.
+quilt 484 ops / 64 files.

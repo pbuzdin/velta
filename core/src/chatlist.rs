@@ -476,21 +476,29 @@ pub async fn load_chatlist_item_batch(
             fresh_map.insert(cid, usize::try_from(count)?);
         }
 
+        // Chat ids bind to the VALUES rows first, then the draft state.
         let mut last_params = Vec::with_capacity(chunk.len().saturating_add(1));
+        last_params.extend(id_params.iter().cloned());
         last_params.push(Value::from(
             MessageState::OutDraft.to_i64().unwrap_or_default(),
         ));
-        last_params.extend(id_params.iter().cloned());
+        let values = vec!["(?)"; chunk.len()].join(", ");
         let last_rows: Vec<(ChatId, MsgId)> = context
             .sql
             .query_map_vec(
                 &format!(
-                    "SELECT chat_id, id FROM (
-                       SELECT chat_id, id,
-                              ROW_NUMBER() OVER (PARTITION BY chat_id ORDER BY timestamp DESC, id DESC) AS rn
-                       FROM msgs
-                       WHERE (hidden=0 OR state=?) AND chat_id IN ({marks})
-                     ) WHERE rn=1"
+                    // One indexed top-1 seek per chat. A ROW_NUMBER() window
+                    // over `chat_id IN (...)` cannot push the top-1 down, so it
+                    // reads every message of every listed chat and sorts them
+                    // into a temp B-tree.
+                    "WITH c(chat_id) AS (VALUES {values})
+                     SELECT chat_id, id FROM (
+                       SELECT c.chat_id, (
+                         SELECT m.id FROM msgs m
+                         WHERE m.chat_id = c.chat_id AND (m.hidden=0 OR m.state=?)
+                         ORDER BY m.timestamp DESC, m.id DESC LIMIT 1
+                       ) AS id FROM c
+                     ) WHERE id IS NOT NULL"
                 ),
                 rusqlite::params_from_iter(last_params),
                 |row| Ok((row.get(0)?, row.get(1)?)),
@@ -1057,5 +1065,125 @@ mod tests {
         assert!(chats.get_summary(&t, 1, None).await.is_ok());
         assert!(chats.get_summary(&t, 2, None).await.is_err());
         assert_eq!(chats.get_index_for_id(chat_id1).unwrap(), 2);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn test_load_chatlist_item_batch_last_message() -> Result<()> {
+        let t = TestContext::new_bob().await;
+        let normal = create_group(&t, "normal").await?;
+        let draft = create_group(&t, "draft").await?;
+        let tie = create_group(&t, "tie").await?;
+        let hidden_only = create_group(&t, "hidden only").await?;
+        let empty = create_group(&t, "empty").await?;
+
+        let mut n = 0;
+        let mut insert = async |chat_id: ChatId, ts: i64, state: MessageState, hidden: bool| {
+            n += 1;
+            t.sql
+                .execute(
+                    "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, state, hidden, txt, rfc724_mid)
+                     VALUES (?, ?, ?, ?, ?, ?, ?, ?)",
+                    (
+                        chat_id,
+                        ContactId::SELF,
+                        ContactId::SELF,
+                        ts,
+                        state,
+                        hidden,
+                        "m",
+                        format!("batch-last-{n}@example.test"),
+                    ),
+                )
+                .await?;
+            t.sql
+                .query_get_value::<MsgId>("SELECT MAX(id) FROM msgs", ())
+                .await?
+                .context("inserted message id")
+        };
+
+        // Newer hidden, non-draft rows are skipped.
+        insert(normal, 100, MessageState::InSeen, false).await?;
+        let normal_last = insert(normal, 200, MessageState::OutDelivered, false).await?;
+        insert(normal, 300, MessageState::InSeen, true).await?;
+
+        // A hidden draft is the chat-list message, like get_last_message_for_chat().
+        insert(draft, 100, MessageState::InSeen, false).await?;
+        let draft_last = insert(draft, 400, MessageState::OutDraft, true).await?;
+
+        // Equal timestamps: the higher id wins.
+        insert(tie, 500, MessageState::InSeen, false).await?;
+        let tie_last = insert(tie, 500, MessageState::InSeen, false).await?;
+
+        insert(hidden_only, 100, MessageState::InSeen, true).await?;
+        drop(insert);
+        // Group creation adds its own rows; hide or drop them for these two chats.
+        t.sql
+            .execute("UPDATE msgs SET hidden=1 WHERE chat_id=?", (hidden_only,))
+            .await?;
+        t.sql
+            .execute("DELETE FROM msgs WHERE chat_id=?", (empty,))
+            .await?;
+
+        let ids = [
+            normal,
+            draft,
+            tie,
+            hidden_only,
+            empty,
+            normal,
+            ChatId::ARCHIVED_LINK,
+        ];
+        let batch = load_chatlist_item_batch(&t, &ids).await?;
+        let got: Vec<(ChatId, Option<MsgId>)> = batch
+            .iter()
+            .map(|(chat_id, entry)| (*chat_id, entry.as_ref().ok().and_then(|e| e.last_msgid)))
+            .collect();
+        assert!(batch.iter().all(|(_, entry)| entry.is_ok()));
+        assert_eq!(
+            got,
+            vec![
+                (normal, Some(normal_last)),
+                (draft, Some(draft_last)),
+                (tie, Some(tie_last)),
+                (hidden_only, None),
+                (empty, None),
+            ]
+        );
+        for (chat_id, last_msgid) in &got {
+            assert_eq!(
+                *last_msgid,
+                get_last_message_for_chat(&t, *chat_id).await?,
+                "batch last message differs from the single-chat lookup for {chat_id}"
+            );
+        }
+        for (_, entry) in &batch {
+            let entry = entry.as_ref().map_err(|e| anyhow::anyhow!("{e:#}"))?;
+            assert_eq!(entry.last_msg.as_ref().map(|m| m.id), entry.last_msgid);
+        }
+
+        // The per-chat top-1 lookup must seek an index, not sort into a temp B-tree.
+        let plan: Vec<String> = t
+            .sql
+            .query_map_vec(
+                "EXPLAIN QUERY PLAN
+                 WITH c(chat_id) AS (VALUES (?), (?), (?))
+                 SELECT chat_id, id FROM (
+                   SELECT c.chat_id, (
+                     SELECT m.id FROM msgs m
+                     WHERE m.chat_id = c.chat_id AND (m.hidden=0 OR m.state=?)
+                     ORDER BY m.timestamp DESC, m.id DESC LIMIT 1
+                   ) AS id FROM c
+                 ) WHERE id IS NOT NULL",
+                (normal, draft, tie, MessageState::OutDraft),
+                |row| Ok(row.get(3)?),
+            )
+            .await?;
+        let plan = plan.join("\n");
+        assert!(!plan.contains("TEMP B-TREE"), "unexpected sort:\n{plan}");
+        assert!(
+            plan.contains("SEARCH m USING INDEX"),
+            "per-chat lookup is not an index seek:\n{plan}"
+        );
+        Ok(())
     }
 }

@@ -13,6 +13,7 @@ on:
       - '**/Cargo.lock'
       - 'tools/audit-allowlist.txt'
       - 'tools/cargo-audit.sh'
+      - 'core/deny.toml'
       - '.github/workflows/cargo-audit.yml'
   # No push trigger: a lockfile change is audited by the PR that changes it,
   # and re-auditing the identical tree after the merge duplicates the run.
