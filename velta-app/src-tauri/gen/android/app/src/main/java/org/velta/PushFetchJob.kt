@@ -8,7 +8,6 @@ import android.content.ComponentName
 import android.content.Context
 import android.os.Build
 import android.util.Log
-import java.util.concurrent.atomic.AtomicBoolean
 
 // One-shot fetch for a UnifiedPush message (#999). UnifiedPushService.onMessage
 // only schedules it: the connector releases its wake lock when onMessage
@@ -27,31 +26,30 @@ class PushFetchJob : JobService() {
     // JNI exports in push.rs (Java_org_velta_PushFetchJob_*).
     // pushFetchBlocking blocks the calling worker thread until
     // background_fetch_once(true) finishes (or maxSecs), ignoring "Use
-    // background connection" off like push always did. stopFetch interrupts
-    // it (Accounts::stop_background_fetch), like BackgroundFetchJob.
+    // background connection" off like push always did — no fixed grace sleep
+    // inside it. waitPollDrain waits once per job for the background event
+    // poller to finish a batch (returns immediately if already flushed).
     private external fun pushFetchBlocking(maxSecs: Int): Boolean
+    private external fun pollDrainSeq(): Long
+    private external fun waitPollDrain(seq: Long, maxMs: Int)
     private external fun stopFetch()
-
-    // Set by onStopJob: the system took the slot back, so the worker must
-    // not call jobFinished any more.
-    private val stopped = AtomicBoolean(false)
 
     override fun onStartJob(params: JobParameters): Boolean {
         Log.d(TAG, "push fetch: waking the core")
-        stopped.set(false)
         val appCtx = applicationContext
+        var runRef: PushJobGate.Run? = null
         val thread = Thread({
+            val run = runRef ?: return@Thread
             var anyDone = false
             var passes = 0
             var began = false
-            val ownsRun = AtomicBoolean(false)
+            var lastPollSeq = 0L
             try {
                 // Inside the try: if anything below throws, finally still
                 // ends the wake, so wakesInFlight and the wake lock never leak.
                 UnifiedPushBridge.beginWake(appCtx)
                 began = true
-                do {
-                    synchronized(lock) { rerunRequested = false }
+                while (gate.beginPass(run)) {
                     try {
                         VeltaCore.syncPushState(appCtx)
                         // Cold process: start the core first, the wake-up waits for it.
@@ -59,6 +57,7 @@ class PushFetchJob : JobService() {
                         if (!VeltaCore.ensureStarted(appCtx, UnifiedPushBridge.pushWakeEnabled(appCtx))) {
                             Log.w(TAG, "push fetch: the core is not running")
                         }
+                        lastPollSeq = runCatching { pollDrainSeq() }.getOrDefault(0L)
                         val done = pushFetchBlocking(PUSH_FETCH_MAX_SECS)
                         anyDone = anyDone || done
                         Log.d(TAG, "push fetch: pass finished (done=$done)")
@@ -66,10 +65,22 @@ class PushFetchJob : JobService() {
                         Log.e(TAG, "push fetch failed", t)
                     }
                     passes++
-                } while (!stopped.get() && passes < MAX_PASSES && synchronized(lock) { rerunRequested })
+                    if (!gate.shouldRepeat(run, passes, MAX_PASSES)) break
+                }
             } catch (t: Throwable) {
                 Log.e(TAG, "push wake failed", t)
             } finally {
+                // Event-driven notification grace ONCE after the last pass (never
+                // per pass, and never after onStopJob stopped this run). Returns
+                // immediately once poller drained the fetched batch, bounded by
+                // PUSH_NOTIFY_GRACE_MS max while the wake lock is still held.
+                if (anyDone && gate.isCurrent(run) && !Thread.currentThread().isInterrupted) {
+                    try {
+                        waitPollDrain(lastPollSeq, PUSH_NOTIFY_GRACE_MS.toInt())
+                    } catch (t: Throwable) {
+                        Log.w(TAG, "poll drain grace failed: $t")
+                    }
+                }
                 // Stamps last_push_ms (commit) only if a pass fetched, then
                 // releases the wake lock and re-syncs CoreService.
                 if (began) {
@@ -79,51 +90,30 @@ class PushFetchJob : JobService() {
                         Log.w(TAG, "endWake failed: $t")
                     }
                 }
-                val self = Thread.currentThread()
-                val needsReschedule = synchronized(lock) {
-                    ownsRun.set(worker === self)
-                    if (worker !== self) {
-                        // onStopJob already cleared this run (and the system
-                        // reschedules it); a newer run may own the state now.
-                        false
-                    } else {
-                        // A push that landed after the loop's last check but
-                        // before this point asked for a rerun: reschedule.
-                        val again = rerunRequested && passes < MAX_PASSES && !stopped.get()
-                        rerunRequested = false
-                        worker = null
-                        active = false
-                        again
-                    }
-                }
-                if (!stopped.get() && ownsRun.get()) {
-                    jobFinished(params, needsReschedule)
+                // Runs jobFinished inside the same gate lock as active reset:
+                // onStopJob or schedule cannot interleave a new run before it.
+                gate.complete(run) { reschedule ->
+                    jobFinished(params, reschedule)
                 }
             }
         }, "velta-push-wake")
-        worker = thread
-        synchronized(lock) { active = true }
+        val run = gate.begin()
+        run.thread = thread
+        runRef = run
         thread.start()
         return true
     }
 
     override fun onStopJob(params: JobParameters): Boolean {
-        // Stopped early (quota, constraints lost): interrupt the fetch, let
-        // the worker skip its jobFinished, and ask for a reschedule.
-        stopped.set(true)
-        val thread = worker
-        synchronized(lock) {
-            if (worker === thread) {
-                worker = null
-                active = false
-                rerunRequested = false
-            }
-        }
+        // Stopped early (quota, constraints lost): detach and mark this run's
+        // token stopped under one lock before interrupting, so its worker
+        // neither runs another pass nor calls jobFinished.
+        val run = gate.stopCurrent()
         try {
             stopFetch()
         } catch (_: UnsatisfiedLinkError) {
         }
-        thread?.interrupt()
+        run?.thread?.interrupt()
         Log.d(TAG, "push fetch: stopped by the system, rescheduling")
         return true
     }
@@ -132,18 +122,10 @@ class PushFetchJob : JobService() {
         private const val TAG = "PushFetchJob"
         private const val MAX_PASSES = 3
         // 15 s core background_fetch + 20 s cold core RPC wait, bounded overall
-        // below the 70 s push wake-lock timeout (1.5 s notify grace included).
+        // below the 70 s push wake-lock timeout (grace now once per job).
         private const val PUSH_FETCH_MAX_SECS = 55
-        private val lock = Any()
-
-        // True from onStartJob until the worker's finally (or onStopJob).
-        private var active = false
-        private var rerunRequested = false
-
-        // The running worker; compared by identity so a late finally of a
-        // stopped run never clears the state of a newer run.
-        @Volatile
-        private var worker: Thread? = null
+        private const val PUSH_NOTIFY_GRACE_MS = 1_500L
+        private val gate = PushJobGate()
 
         /** Next to BackgroundFetchJob.JOB_ID (0x564C) and its health check (0x564D). */
         const val JOB_ID = 0x564E
@@ -151,12 +133,8 @@ class PushFetchJob : JobService() {
         /** Schedule the push fetch, or fold this push into the active run. */
         fun schedule(context: Context): Boolean {
             val appCtx = context.applicationContext
-            synchronized(lock) {
-                if (active) {
-                    rerunRequested = true
-                    return true
-                }
-                val scheduler = appCtx.getSystemService(JobScheduler::class.java) ?: return false
+            return gate.requestPush {
+                val scheduler = appCtx.getSystemService(JobScheduler::class.java) ?: return@requestPush false
                 val component = ComponentName(appCtx, PushFetchJob::class.java)
                 if (Build.VERSION.SDK_INT >= 31) {
                     val expedited = JobInfo.Builder(JOB_ID, component)
@@ -170,13 +148,13 @@ class PushFetchJob : JobService() {
                         Log.w(TAG, "expedited push fetch job rejected: $t")
                         false
                     }
-                    if (ok) return true
+                    if (ok) return@requestPush true
                 }
                 val plain = JobInfo.Builder(JOB_ID, component)
                     .setRequiredNetworkType(JobInfo.NETWORK_TYPE_ANY)
                     .setOverrideDeadline(0)
                     .build()
-                return try {
+                try {
                     scheduler.schedule(plain) == JobScheduler.RESULT_SUCCESS
                 } catch (t: RuntimeException) {
                     Log.e(TAG, "push fetch job rejected", t)

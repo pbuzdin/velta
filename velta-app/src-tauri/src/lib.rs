@@ -7049,6 +7049,9 @@ fn start_bg_event_poller(tx: tokio::sync::mpsc::UnboundedSender<String>) {
             .await
             {
                 Ok(result) => {
+                    // Bumps poller drain seq + Notify on EVERY exit of this arm
+                    // (incl. UI-visible continue) once batch handled.
+                    let _poll_drain_guard = crate::push::PollBatchDrainGuard;
                     // Batches that arrived while the UI was visible were
                     // already forwarded to the WebView by the response
                     // forwarder; they reach here empty (used to be dropped).
