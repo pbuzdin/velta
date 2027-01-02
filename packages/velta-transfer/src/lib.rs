@@ -25,10 +25,13 @@
 //!   never sees such an attempt. The receiver therefore counts every challenge
 //!   that is not followed by a valid reveal, spaces out the challenges it
 //!   issues, and after MAX_ABANDONED_CHALLENGES abandoned or failed challenges
-//!   stops LAN receive and tells the host, which warns the user (the QR code
-//!   still works). An attacker gets at most that many tries per receive
-//!   session, so its chance of matching a code it saw on the real phone is
-//!   about MAX_ABANDONED_CHALLENGES in a million.
+//!   pauses new LAN challenge offers for a cooldown (with exponential backoff
+//!   on repeated trips) and tells the host, which warns the user and resumes
+//!   automatically when the cooldown expires. UDP beacons, the accept loop and
+//!   the QR code keep working throughout. An attacker gets at most that many
+//!   tries per cooldown window rather than per session: its guess rate stays
+//!   bounded, while three dropped connections cannot permanently shut down
+//!   receive for everyone.
 //! - The 6-digit SAS is NEVER used as an encryption key; it authenticates the
 //!   mutual-TLS channel against an active LAN MITM.
 //! - Only after BOTH devices explicitly confirm the 6-digit code does the
@@ -101,9 +104,24 @@ const MAX_CONCURRENT_HANDSHAKES: usize = 8;
 
 /// Challenges sent to a peer but not followed by a valid reveal (the peer
 /// dropped, stalled, or opened its commitment wrongly) after which the
-/// receiver stops LAN receive. Each one is a code a sender saw without the
-/// user seeing anything, which is how a LAN attacker would grind for a code.
+/// receiver pauses new LAN challenges for a cooldown. Each one is a code a
+/// sender saw without the user seeing anything, which is how a LAN attacker
+/// would grind for a code.
 pub const MAX_ABANDONED_CHALLENGES: u32 = 3;
+
+/// Base cooldown pause after MAX_ABANDONED_CHALLENGES unfinished challenges.
+/// Repeated trips without a completed reveal double it up to the max below.
+const LAN_ABANDON_COOLDOWN_BASE: Duration = Duration::from_secs(60);
+
+/// Upper bound for the escalating cooldown pause.
+const LAN_ABANDON_COOLDOWN_MAX: Duration = Duration::from_secs(10 * 60);
+
+/// Cooldown base used by a new ChallengeGuard (short in tests so pause ->
+/// auto-resume runs fast; same name in both cfgs so non-test lib compiles).
+#[cfg(not(test))]
+const GUARD_COOLDOWN_BASE: Duration = LAN_ABANDON_COOLDOWN_BASE;
+#[cfg(test)]
+const GUARD_COOLDOWN_BASE: Duration = Duration::from_millis(1500);
 
 /// Minimum spacing between two issued challenges. The first challenge of a
 /// receive session goes out at once; later ones wait, so a burst of
@@ -111,8 +129,12 @@ pub const MAX_ABANDONED_CHALLENGES: u32 = 3;
 /// counted.
 const CHALLENGE_MIN_INTERVAL: Duration = Duration::from_millis(500);
 
-/// Why LAN receive stopped on its own, for hosts to show the user.
-pub const LAN_STOPPED_TOO_MANY_ABANDONED: &str = "LAN receive stopped: several devices disconnected after seeing the 6-digit code without finishing the handshake. This can be an attempt to match a code. Scan the QR code instead, or start receiving again.";
+/// Why LAN challenge offers paused, for hosts to show the user. LAN receive
+/// resumes automatically when the cooldown ends; QR code keeps working.
+pub const LAN_STOPPED_TOO_MANY_ABANDONED: &str = "LAN receive paused: several devices disconnected after seeing the 6-digit code without finishing the handshake. This can be an attempt to match a code. New codes are paused briefly and resume automatically; you can keep using the QR code meanwhile.";
+
+/// Shown by hosts when the cooldown ends and LAN challenges resume.
+pub const LAN_RESUMED_AFTER_PAUSE: &str = "LAN receive resumed: nearby devices can connect again.";
 
 /// Domain separation prefix for 6-digit SAS derivation.
 const SAS_DOMAIN: &[u8] = b"velta-transfer-sas-v1\0";
@@ -551,21 +573,31 @@ pub struct ReceiverHost {
 struct ChallengeCounts {
     abandoned: u32,
     outstanding: u32,
+    cooldown_rounds: u32,
 }
 
 struct ChallengeGuard {
     counts: Mutex<ChallengeCounts>,
     /// Serializes admission and spaces out issued challenges.
     admission: tokio::sync::Mutex<Option<Instant>>,
+    /// True ONLY while a cooldown pause is active (never a permanent latch).
     stopped: AtomicBool,
+    /// watch<bool>: true = cooldown pause active, false = resumed.
     stopped_tx: watch::Sender<bool>,
-    /// Stops beacons and the accept loop. Separate from the host token so a
-    /// confirmation that already reached the user can still finish.
+    /// Never cancelled for cooldown pauses: beacons and accept loop stay alive
+    /// so discovery and automatic recovery are not permanently torn down.
     lan_cancel: CancellationToken,
+    host_cancel: CancellationToken,
+    cooldown_base: Duration,
+}
+
+fn cooldown_for_round(base: Duration, rounds: u32) -> Duration {
+    let shift = rounds.min(5);
+    base.saturating_mul(1u32 << shift).min(LAN_ABANDON_COOLDOWN_MAX)
 }
 
 impl ChallengeGuard {
-    fn new() -> Arc<Self> {
+    fn new(host_cancel: CancellationToken) -> Arc<Self> {
         let (stopped_tx, _) = watch::channel(false);
         Arc::new(Self {
             counts: Mutex::new(ChallengeCounts::default()),
@@ -573,14 +605,44 @@ impl ChallengeGuard {
             stopped: AtomicBool::new(false),
             stopped_tx,
             lan_cancel: CancellationToken::new(),
+            host_cancel,
+            cooldown_base: GUARD_COOLDOWN_BASE,
         })
     }
 
-    fn stop_lan(&self) {
-        if !self.stopped.swap(true, Ordering::SeqCst) {
-            let _ = self.stopped_tx.send(true);
-        }
-        self.lan_cancel.cancel();
+    /// Pause new challenge offers for a bounded, escalating cooldown and
+    /// schedule automatic resume. Idempotent while already paused. Never
+    /// cancels `lan_cancel`, so beacons and the accept loop keep running.
+    fn pause_lan(self: &Arc<Self>) {
+        let cooldown = {
+            let mut counts = self.counts.lock().unwrap();
+            if self.stopped.load(Ordering::SeqCst) {
+                return;
+            }
+            let cd = cooldown_for_round(self.cooldown_base, counts.cooldown_rounds);
+            counts.cooldown_rounds = counts.cooldown_rounds.saturating_add(1);
+            self.stopped.store(true, Ordering::SeqCst);
+            cd
+        };
+        let _ = self.stopped_tx.send(true);
+
+        let weak = Arc::downgrade(self);
+        let host_cancel = self.host_cancel.clone();
+        tokio::spawn(async move {
+            tokio::select! {
+                _ = host_cancel.cancelled() => {}
+                _ = tokio::time::sleep(cooldown) => {
+                    if let Some(guard) = weak.upgrade() {
+                        {
+                            let mut counts = guard.counts.lock().unwrap();
+                            counts.abandoned = 0;
+                            guard.stopped.store(false, Ordering::SeqCst);
+                        }
+                        let _ = guard.stopped_tx.send(false);
+                    }
+                }
+            }
+        });
     }
 
     /// Wait for admission and reserve a challenge slot. Returns None when LAN
@@ -635,7 +697,7 @@ impl ChallengeGuard {
             };
             match decision {
                 Admit::Stopped => {
-                    self.stop_lan();
+                    self.pause_lan();
                     return None;
                 }
                 Admit::Wait => {}
@@ -668,7 +730,11 @@ struct OutstandingChallenge {
 impl OutstandingChallenge {
     fn revealed(mut self) {
         self.revealed = true;
-        self.guard.counts.lock().unwrap().outstanding -= 1;
+        let mut counts = self.guard.counts.lock().unwrap();
+        counts.outstanding -= 1;
+        // A completed honest reveal proves real handshakes still finish:
+        // reset escalation backoff (cooldown counter window is already clean).
+        counts.cooldown_rounds = 0;
     }
 }
 
@@ -684,7 +750,7 @@ impl Drop for OutstandingChallenge {
             counts.abandoned
         };
         if abandoned >= MAX_ABANDONED_CHALLENGES {
-            self.guard.stop_lan();
+            self.guard.pause_lan();
         }
     }
 }
@@ -750,7 +816,7 @@ impl ReceiverHost {
         // without bound (#966). Extra connections wait here, draining is
         // bounded, and the outer HANDSHAKE_TIMEOUT still applies per task.
         let handshakes = Arc::new(Semaphore::new(MAX_CONCURRENT_HANDSHAKES));
-        let guard = ChallengeGuard::new();
+        let guard = ChallengeGuard::new(cancel.clone());
         let lan_stopped = guard.stopped_tx.subscribe();
         let mut tasks = Vec::new();
 
@@ -827,8 +893,8 @@ impl ReceiverHost {
                         Err(_) => continue,
                     };
                     if guard.stopped.load(Ordering::SeqCst) {
-                        // LAN receive stopped after too many unfinished
-                        // challenges: do not start another handshake.
+                        // Cooldown pause after too many unfinished challenges:
+                        // skip starting a handshake (beacons/listener stay up).
                         continue;
                     }
                     let tap_tx = tap_tx.clone();
@@ -887,14 +953,15 @@ impl ReceiverHost {
         self.beacons_live
     }
 
-    /// Whether LAN receive stopped itself after too many challenges that no
-    /// sender finished (see LAN_STOPPED_TOO_MANY_ABANDONED).
+    /// Whether LAN challenge offers are currently paused by the anti-grinding
+    /// cooldown (true during pause, false again once auto-resumed).
     pub fn lan_stopped(&self) -> bool {
         *self.lan_stopped.borrow()
     }
 
-    /// Watch that turns true once LAN receive stops itself. Hosts show
-    /// LAN_STOPPED_TOO_MANY_ABANDONED and keep the QR code available.
+    /// Watch that flips true on cooldown pause and back to false on automatic
+    /// resume. Hosts show LAN_STOPPED_TOO_MANY_ABANDONED while paused (and
+    /// LAN_RESUMED_AFTER_PAUSE on resume) and keep the QR code available.
     pub fn lan_stopped_watch(&self) -> watch::Receiver<bool> {
         self.lan_stopped.clone()
     }
@@ -1750,11 +1817,37 @@ mod tests {
             }
         })
         .await
-        .expect("LAN receive should stop after too many abandoned challenges");
+        .expect("LAN receive should pause after too many abandoned challenges");
+    }
+
+    async fn wait_until_lan_resumed(host: &ReceiverHost) {
+        let mut rx = host.lan_stopped_watch();
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while *rx.borrow() {
+                rx.changed().await.expect("host alive");
+            }
+        })
+        .await
+        .expect("LAN receive should auto-resume after cooldown");
+    }
+
+    #[test]
+    fn cooldown_backoff_grows_monotonically_and_is_capped() {
+        let base = Duration::from_secs(60);
+        assert_eq!(cooldown_for_round(base, 0), Duration::from_secs(60));
+        assert_eq!(cooldown_for_round(base, 1), Duration::from_secs(120));
+        assert_eq!(cooldown_for_round(base, 2), Duration::from_secs(240));
+        assert_eq!(cooldown_for_round(base, 100), LAN_ABANDON_COOLDOWN_MAX);
+        let mut prev = Duration::ZERO;
+        for r in 0..32 {
+            let d = cooldown_for_round(base, r);
+            assert!(d >= prev);
+            prev = d;
+        }
     }
 
     #[tokio::test]
-    async fn abandoned_challenges_stop_lan_receive() {
+    async fn abandoned_challenges_pause_then_auto_resume_lan_receive() {
         let (host, mut taps) = ReceiverHost::start_with_beacon_port(
             "Test CLI".to_string(),
             "DCACCEPT1:secret".to_string(),
@@ -1764,29 +1857,50 @@ mod tests {
         .unwrap();
         let addr = host.node_addr().clone();
 
-        // Two abandoned challenges are below the cap: LAN receive stays up and
-        // an honest phone still gets its prompt.
+        // Two abandoned challenges are below the cap: LAN receive stays up.
         for _ in 0..MAX_ABANDONED_CHALLENGES - 1 {
             abandon_after_challenge(&addr).await;
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
         assert!(!host.lan_stopped());
 
-        // The third abandoned challenge reaches the cap.
+        // The third abandoned challenge triggers a cooldown pause (not a kill).
         abandon_after_challenge(&addr).await;
         wait_until_lan_stopped(&host).await;
         assert!(host.lan_stopped());
+        assert!(host.beacons_live(), "beacons stay alive during cooldown pause");
 
-        // Afterwards no challenge goes out, even to an honest sender.
-        // The connection is dropped without a handshake, so no challenge
-        // (and no receiver nonce) goes out.
+        // During cooldown no challenge goes out to a new connection.
         assert!(
-            SenderSession::connect_addr(addr.clone(), "Honest phone")
+            SenderSession::connect_addr(addr.clone(), "Early phone")
                 .await
                 .is_err(),
-            "LAN receive is stopped"
+            "no challenge issued while paused"
         );
         assert!(taps.try_recv().is_err());
+
+        // After the short test cooldown it resumes automatically, beacons up,
+        // and an honest phone gets its challenge/prompt and completes.
+        wait_until_lan_resumed(&host).await;
+        assert!(!host.lan_stopped());
+        assert!(host.beacons_live());
+
+        let connect = tokio::spawn({
+            let addr = addr.clone();
+            async move { SenderSession::connect_addr(addr, "Honest phone").await }
+        });
+        let tap = tokio::time::timeout(Duration::from_secs(10), taps.recv())
+            .await
+            .expect("honest sender reached prompt after auto-resume")
+            .expect("tap channel open");
+        tap.respond(false);
+        let session = tokio::time::timeout(Duration::from_secs(10), connect)
+            .await
+            .expect("sender finished after auto-resume")
+            .unwrap()
+            .unwrap();
+        let _ = session.confirm().await;
+        assert!(!host.lan_stopped());
         host.stop().await;
     }
 

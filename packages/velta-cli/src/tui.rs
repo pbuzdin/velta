@@ -2508,7 +2508,8 @@ async fn receive_overlay(
         let mut tap_gone = false;
         let mut tap_closed = false;
         let mut finished: Option<anyhow::Result<()>> = None;
-        let mut lan_stopped_now = false;
+        let mut lan_change: Option<bool> = None;
+        let mut lan_closed = false;
         {
             let (acceptor, taps, events) = (&mut sess.acceptor, &mut sess.tap_rx, &sess.events);
             let lan_stopped = &mut sess.lan_stopped;
@@ -2548,30 +2549,37 @@ async fn receive_overlay(
                         }
                     }
                 }
-                _ = async {
+                change = async {
                     match lan_stopped.as_mut() {
-                        Some(rx) if !*rx.borrow() => {
-                            while rx.changed().await.is_ok() {
-                                if *rx.borrow() {
-                                    return;
-                                }
+                        Some(rx) => {
+                            if rx.changed().await.is_err() {
+                                None
+                            } else {
+                                Some(*rx.borrow())
                             }
-                            std::future::pending::<()>().await;
                         }
-                        _ => std::future::pending::<()>().await,
+                        None => std::future::pending::<Option<bool>>().await,
                     }
-                } => lan_stopped_now = true,
+                } => match change {
+                    Some(v) => lan_change = Some(v),
+                    None => lan_closed = true,
+                },
             }
         }
         if tap_closed {
             sess.tap_rx = None;
         }
-        if lan_stopped_now {
-            // LAN receive stopped itself after several unfinished handshakes.
-            // Warn and keep the QR code available.
+        if lan_closed {
             sess.lan_stopped = None;
-            ui.lan_active = false;
-            ui.note = velta_transfer::LAN_STOPPED_TOO_MANY_ABANDONED.into();
+        }
+        if let Some(paused) = lan_change {
+            // Stay subscribed across pause -> auto-resume transitions.
+            ui.lan_active = !paused && sess.lan_beacons_live;
+            ui.note = if paused {
+                velta_transfer::LAN_STOPPED_TOO_MANY_ABANDONED.into()
+            } else {
+                velta_transfer::LAN_RESUMED_AFTER_PAUSE.into()
+            };
         }
         if tap_gone {
             if let Some(tap) = active_tap.take() {
@@ -4083,7 +4091,7 @@ mod tests {
             .join("\n")
             .contains("Tap this name on the sending device: MyTermux"));
 
-        // LAN receive stopped (or disabled): QR-only header, no dead tap hint.
+        // LAN receive paused (or disabled): QR-only header, no dead tap hint.
         let stopped_ui = ReceiveUi {
             qr_blocks: qr_blocks.clone(),
             device_name: "MyTermux".into(),
@@ -4099,7 +4107,7 @@ mod tests {
             !stopped.contains("Tap this name on the sending device"),
             "{stopped}"
         );
-        assert!(stopped.contains("LAN receive stopped"), "{stopped}");
+        assert!(stopped.contains("LAN receive paused"), "{stopped}");
     }
 
     #[test]
