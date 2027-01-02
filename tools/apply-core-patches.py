@@ -22255,6 +22255,15 @@ async fn test_velta_karma_stick_restores_dwell() -> Result<()> {
     // One-time transactional backfill guarded by a config marker AND presence
     // of all FTS shadow tables (handles fresh, legacy, or partially copied
     // databases; migrations also run after backup import).
+    //
+    // Only visible (hidden=0) messages are indexed: search_msgs filters
+    // hidden=0 anyway. The insert trigger drops any stale row for the id
+    // (INSERT OR REPLACE) and indexes only visible rows; the update trigger
+    // also fires on hidden changes, so a message that becomes visible is
+    // indexed and one that becomes hidden is removed. Databases built with the
+    // earlier triggers (which indexed hidden rows too) get the triggers
+    // replaced in place, without a backfill; leftover hidden rows in the index
+    // are harmless because every indexed query filters m.hidden=0.
     let search_idx_ready: Option<String> = sql
         .query_get_value(
             "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v1'
@@ -22266,9 +22275,27 @@ async fn test_velta_karma_stick_restores_dwell() -> Result<()> {
             (),
         )
         .await?;
+    const SEARCH_IDX_TRIGGERS: &str = "
+        DROP TRIGGER IF EXISTS msgs_velta_search_fts_ai;
+        DROP TRIGGER IF EXISTS msgs_velta_search_fts_ad;
+        DROP TRIGGER IF EXISTS msgs_velta_search_fts_au;
+        CREATE TRIGGER msgs_velta_search_fts_ai AFTER INSERT ON msgs BEGIN
+            DELETE FROM msgs_velta_search_fts WHERE rowid = new.id;
+            INSERT INTO msgs_velta_search_fts(rowid, txt)
+            SELECT new.id, IFNULL(new.txt_normalized, new.txt) WHERE new.hidden=0;
+        END;
+        CREATE TRIGGER msgs_velta_search_fts_ad AFTER DELETE ON msgs BEGIN
+            DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
+        END;
+        CREATE TRIGGER msgs_velta_search_fts_au
+        AFTER UPDATE OF txt, txt_normalized, hidden ON msgs BEGIN
+            DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
+            INSERT INTO msgs_velta_search_fts(rowid, txt)
+            SELECT new.id, IFNULL(new.txt_normalized, new.txt) WHERE new.hidden=0;
+        END;";
     if search_idx_ready.as_deref() != Some("1") {
         sql.transaction(|transaction| {
-            transaction.execute_batch(
+            transaction.execute_batch(&format!(
                 "DROP TRIGGER IF EXISTS msgs_velta_search_fts_ai;
                  DROP TRIGGER IF EXISTS msgs_velta_search_fts_ad;
                  DROP TRIGGER IF EXISTS msgs_velta_search_fts_au;
@@ -22280,42 +22307,34 @@ async fn test_velta_karma_stick_restores_dwell() -> Result<()> {
                  DROP TABLE IF EXISTS msgs_velta_search_fts_config;
                  CREATE VIRTUAL TABLE msgs_velta_search_fts
                      USING fts5(txt, tokenize='trigram case_sensitive 0');
-                 CREATE TRIGGER msgs_velta_search_fts_ai AFTER INSERT ON msgs BEGIN
-                     DELETE FROM msgs_velta_search_fts WHERE rowid = new.id;
-                     INSERT INTO msgs_velta_search_fts(rowid, txt)
-                     VALUES (new.id, IFNULL(new.txt_normalized, new.txt));
-                 END;
-                 CREATE TRIGGER msgs_velta_search_fts_ad AFTER DELETE ON msgs BEGIN
-                     DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
-                 END;
-                 CREATE TRIGGER msgs_velta_search_fts_au AFTER UPDATE OF txt, txt_normalized ON msgs BEGIN
-                     DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
-                     INSERT INTO msgs_velta_search_fts(rowid, txt)
-                     VALUES (new.id, IFNULL(new.txt_normalized, new.txt));
-                 END;
+                 {SEARCH_IDX_TRIGGERS}
                  INSERT INTO msgs_velta_search_fts(rowid, txt)
-                     SELECT id, IFNULL(txt_normalized, txt) FROM msgs;
+                     SELECT id, IFNULL(txt_normalized, txt) FROM msgs WHERE hidden=0;
                  INSERT OR REPLACE INTO config(keyname, value)
-                     VALUES ('velta_msgs_search_idx_v1', '1');",
-            )?;
+                     VALUES ('velta_msgs_search_idx_v1', '1');"
+            ))?;
             Ok(())
         })
         .await?;
+    } else {
+        let triggers_current: Option<bool> = sql
+            .query_get_value(
+                "SELECT instr(sql, 'hidden') > 0 FROM sqlite_master
+                 WHERE type='trigger' AND name='msgs_velta_search_fts_au'",
+                (),
+            )
+            .await?;
+        if triggers_current != Some(true) {
+            sql.transaction(|transaction| {
+                transaction.execute_batch(SEARCH_IDX_TRIGGERS)?;
+                Ok(())
+            })
+            .await?;
+        }
     }
-    // sql.import() runs VACUUM + sqlcipher_export on one pooled connection, which
-    // resets/collides schema_version cookies; other pooled connections can keep a
-    // stale schema cache where virtual tables are not connected. Bump the cookie
-    // outside a transaction so every pooled connection reloads schema on next use.
-    sql.call_write(|conn| {
-        let cur: i64 = conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
-        conn.pragma_update(
-            None,
-            "schema_version",
-            (cur % 1_000_000_000) + 1_000_000_000,
-        )?;
-        Ok(())
-    })
-    .await?;
+    // The schema_version bump that makes every pooled connection reload its
+    // schema after sql.import()'s VACUUM/sqlcipher_export now lives in
+    // sql.import() itself, so normal opens do no schema_version write.
 
 """,
     ),
@@ -22771,6 +22790,240 @@ async fn bench_search_msgs_substring_index_1m() -> Result<()> {
         where='before',
         text='// Velta patch (#1214): bounded search limit/order/parity coverage.\n#[tokio::test(flavor = "multi_thread", worker_threads = 2)]\nasync fn test_velta_search_msgs_bounded() -> Result<()> {\n    let mut tcm = TestContextManager::new();\n    let alice = tcm.alice().await;\n    let bob = tcm.bob().await;\n    let chat_id = alice.create_chat_id(&bob).await;\n    let other_chat = crate::chat::create_group(&alice, "OtherChat").await?;\n\n    alice\n        .sql\n        .transaction(|tx| {\n            for i in 0..40i64 {\n                let txt = format!("NEEDLE word ab row {i}");\n                tx.execute(\n                    "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, rfc724_mid, param) VALUES (?, 1, 1, ?, 10, 24, ?, ?, \'\')",\n                    (chat_id, 1000 + i, &txt, format!("bnd-a-{i}@example.org")),\n                )?;\n            }\n            for i in 0..10i64 {\n                let txt = format!("unrelated tail {i}");\n                tx.execute(\n                    "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, rfc724_mid, param) VALUES (?, 1, 1, ?, 10, 24, ?, ?, \'\')",\n                    (chat_id, 2000 + i, &txt, format!("bnd-tail-{i}@example.org")),\n                )?;\n            }\n            for i in 0..5i64 {\n                let txt = format!("needle other chat {i}");\n                tx.execute(\n                    "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, rfc724_mid, param) VALUES (?, 1, 1, ?, 10, 24, ?, ?, \'\')",\n                    (other_chat, 5000 + i, &txt, format!("bnd-o-{i}@example.org")),\n                )?;\n            }\n            Ok(())\n        })\n        .await?;\n\n    for q in ["needle", "ab", "  NEEDLE  ", "10%"] {\n        for cid in [None, Some(chat_id)] {\n            let full = alice.search_msgs(cid, q).await?;\n            for want_limit in [1usize, 7, 50] {\n                let want: Vec<MsgId> = if cid.is_some() {\n                    full.iter().rev().take(want_limit).copied().collect()\n                } else {\n                    full.iter().take(want_limit).copied().collect()\n                };\n                let got = alice.search_msgs_bounded(cid, q, want_limit as u32).await?;\n                assert_eq!(got, want, "query {q:?} chat {cid:?} limit {want_limit}");\n            }\n        }\n    }\n\n    assert_eq!(\n        alice\n            .search_msgs_bounded(Some(chat_id), "ab", 7)\n            .await?\n            .len(),\n        7\n    );\n    assert_eq!(\n        alice\n            .search_msgs_bounded(Some(chat_id), "needle", 0)\n            .await?,\n        Vec::<MsgId>::new()\n    );\n    assert!(\n        alice\n            .search_msgs_bounded(Some(chat_id), "missing-zzz", 10)\n            .await?\n            .is_empty()\n    );\n    let capped = alice.search_msgs_bounded(None, "needle", 5000).await?;\n    assert_eq!(capped.len(), 45);\n    Ok(())\n}\n\n',
     ),
+    dict(
+        id=r"""#1183 schema_version bump after sql.import only (sql.rs)""",
+        file=r"""core/src/sql.rs""",
+        applied=r"""            // Change the cookie outside a transaction so every pooled connection
+            // reloads its schema on next use. Done here, only after an import,
+""",
+        anchor=r"""            .and(
+                conn.execute("DETACH DATABASE backup", [])
+                    .context("failed to detach backup database"),
+            )?;
+""",
+        where='after',
+        text=r"""            // Velta patch (#1183): VACUUM (RESET_DATABASE) + sqlcipher_export run on
+            // one pooled connection and can reset/collide schema_version cookies;
+            // other pooled connections may then keep a stale schema cache where
+            // virtual tables such as msgs_velta_search_fts are not connected.
+            // Change the cookie outside a transaction so every pooled connection
+            // reloads its schema on next use. Done here, only after an import,
+            // instead of on every migrations::run.
+            let cur: i64 = conn.query_row("PRAGMA schema_version", [], |r| r.get(0))?;
+            conn.pragma_update(None, "schema_version", cur.wrapping_add(1))?;
+""",
+    ),
+
+    dict(
+        id=r"""#1183 search index startup perf tests (context_tests.rs)""",
+        file=r"""core/src/context/context_tests.rs""",
+        applied=r"""async fn test_search_index_schema_version_stable_on_reopen() -> Result<()> {""",
+        anchor=r"""::Displayname).await?,
+        Some("Alice 2".to_string())
+    );
+
+    Ok(())
+}
+""",
+        where='after',
+        text=r"""
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_search_index_schema_version_stable_on_reopen() -> Result<()> {
+    let dir = tempdir()?;
+    let dbfile = dir.path().join("db.sqlite");
+    async fn schema_version(c: &Context) -> Result<Option<i64>> {
+        c.sql
+            .query_get_value::<i64>("PRAGMA schema_version", ())
+            .await
+    }
+
+    let context = ContextBuilder::new(dbfile.clone())
+        .with_id(1)
+        .build()
+        .await?;
+    assert!(context.open("sv-pass".to_string()).await?);
+    let v1 = schema_version(&context).await?;
+    // Running migrations again on the open pool writes nothing either.
+    context.sql.run_migrations(&context).await?;
+    assert_eq!(schema_version(&context).await?, v1);
+    context.sql.close().await;
+    drop(context);
+
+    for id in 2..4 {
+        let c = ContextBuilder::new(dbfile.clone())
+            .with_id(id)
+            .build()
+            .await?;
+        assert!(c.open("sv-pass".to_string()).await?);
+        assert_eq!(
+            schema_version(&c).await?,
+            v1,
+            "schema_version must not change on a normal reopen"
+        );
+        c.sql.close().await;
+    }
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_search_index_skips_hidden_and_tracks_hidden_changes() -> Result<()> {
+    let mut tcm = TestContextManager::new();
+    let alice = tcm.alice().await;
+    let bob = tcm.bob().await;
+    let chat_id = alice.create_chat_id(&bob).await;
+
+    let visible = alice
+        .send_text(chat_id, "hiddenfilterneedle visible")
+        .await
+        .sender_msg_id;
+    let hidden = alice
+        .send_text(chat_id, "hiddenfilterneedle hidden")
+        .await
+        .sender_msg_id;
+    alice
+        .sql
+        .execute("UPDATE msgs SET hidden=1 WHERE id=?", (hidden,))
+        .await?;
+
+    async fn indexed(alice: &Context, id: MsgId) -> Result<Option<i64>> {
+        alice
+            .sql
+            .query_get_value::<i64>(
+                "SELECT COUNT(*) FROM msgs_velta_search_fts WHERE rowid=?",
+                (id,),
+            )
+            .await
+    }
+
+    // Becoming hidden removes the row from the index (update trigger watches hidden).
+    assert_eq!(indexed(&alice, hidden).await?, Some(0));
+
+    // Backfill rebuild skips hidden rows.
+    alice
+        .sql
+        .execute(
+            "UPDATE config SET value='0' WHERE keyname='velta_msgs_search_idx_v1'",
+            (),
+        )
+        .await?;
+    alice.sql.run_migrations(&alice).await?;
+    assert_eq!(indexed(&alice, visible).await?, Some(1));
+    assert_eq!(indexed(&alice, hidden).await?, Some(0));
+    assert_eq!(
+        alice.search_msgs(None, "hiddenfilterneedle").await?,
+        vec![visible]
+    );
+
+    // Newly inserted hidden rows are not indexed.
+    alice
+        .sql
+        .execute(
+            "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, hidden, rfc724_mid, param)
+             VALUES (?, 1, 1, 1, 10, 24, 'hiddenfilterneedle inserted hidden', 1, 'hid-ins@example.org', '')",
+            (chat_id,),
+        )
+        .await?;
+    let inserted_hidden: MsgId = alice
+        .sql
+        .query_get_value(
+            "SELECT id FROM msgs WHERE rfc724_mid='hid-ins@example.org'",
+            (),
+        )
+        .await?
+        .context("inserted row")?;
+    assert_eq!(indexed(&alice, inserted_hidden).await?, Some(0));
+
+    // INSERT OR REPLACE turning a visible row hidden drops it from the index.
+    alice
+        .sql
+        .execute(
+            "INSERT OR REPLACE INTO msgs (id, chat_id, from_id, to_id, timestamp, type, state, txt, hidden, rfc724_mid, param)
+             SELECT id, chat_id, from_id, to_id, timestamp, type, state, txt, 1, rfc724_mid, param
+             FROM msgs WHERE id=?",
+            (visible,),
+        )
+        .await?;
+    assert_eq!(indexed(&alice, visible).await?, Some(0));
+
+    // Becoming visible again indexes the row, and search finds it.
+    alice
+        .sql
+        .execute("UPDATE msgs SET hidden=0 WHERE id=?", (hidden,))
+        .await?;
+    assert_eq!(indexed(&alice, hidden).await?, Some(1));
+    assert_eq!(
+        alice.search_msgs(None, "hiddenfilterneedle").await?,
+        vec![hidden]
+    );
+    alice
+        .sql
+        .execute("UPDATE msgs SET hidden=0 WHERE id=?", (visible,))
+        .await?;
+    assert_eq!(
+        alice.search_msgs(None, "hiddenfilterneedle").await?,
+        reference_search_msgs(&alice, None, "hiddenfilterneedle").await?
+    );
+    Ok(())
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn test_search_index_upgrades_old_triggers_without_backfill() -> Result<()> {
+    let t = TestContext::new().await;
+    let chat_id = crate::chat::create_group(&t, "UpgradeChat").await?;
+    t.sql
+        .execute(
+            "INSERT INTO msgs (chat_id, from_id, to_id, timestamp, type, state, txt, rfc724_mid, param)
+             VALUES (?, 1, 1, 1, 10, 24, 'oldtriggerneedle body', 'old-trig@example.org', '')",
+            (chat_id,),
+        )
+        .await?;
+    // Simulate a DB created by the earlier #1183 code: triggers without hidden handling.
+    t.sql
+        .call_write(|conn| {
+            conn.execute_batch(
+                "DROP TRIGGER msgs_velta_search_fts_ai;
+                 DROP TRIGGER msgs_velta_search_fts_ad;
+                 DROP TRIGGER msgs_velta_search_fts_au;
+                 CREATE TRIGGER msgs_velta_search_fts_ai AFTER INSERT ON msgs BEGIN
+                     DELETE FROM msgs_velta_search_fts WHERE rowid = new.id;
+                     INSERT INTO msgs_velta_search_fts(rowid, txt)
+                     VALUES (new.id, IFNULL(new.txt_normalized, new.txt));
+                 END;
+                 CREATE TRIGGER msgs_velta_search_fts_ad AFTER DELETE ON msgs BEGIN
+                     DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
+                 END;
+                 CREATE TRIGGER msgs_velta_search_fts_au AFTER UPDATE OF txt, txt_normalized ON msgs BEGIN
+                     DELETE FROM msgs_velta_search_fts WHERE rowid = old.id;
+                     INSERT INTO msgs_velta_search_fts(rowid, txt)
+                     VALUES (new.id, IFNULL(new.txt_normalized, new.txt));
+                 END;",
+            )?;
+            Ok(())
+        })
+        .await?;
+    t.sql.run_migrations(&t).await?;
+    let au: Option<String> = t
+        .sql
+        .query_get_value(
+            "SELECT sql FROM sqlite_master WHERE type='trigger' AND name='msgs_velta_search_fts_au'",
+            (),
+        )
+        .await?;
+    assert!(au.unwrap_or_default().contains("hidden"));
+    assert_eq!(t.search_msgs(None, "oldtriggerneedle").await?.len(), 1);
+    let marker: Option<String> = t
+        .sql
+        .query_get_value(
+            "SELECT value FROM config WHERE keyname='velta_msgs_search_idx_v1'",
+            (),
+        )
+        .await?;
+    assert_eq!(marker.as_deref(), Some("1"));
+    Ok(())
+}
+""",
+    ),
+
     dict(
         id="#852 reaction note helpers & Reactions.notes_by_contact (reaction.rs)",
         file="core/src/reaction.rs",
