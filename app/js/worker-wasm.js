@@ -462,6 +462,8 @@ function installWsInvite(scope, base, token, device) {
 const BIN_RPC_ID_BASE = -1_000_000_000;
 const BIN_CAPS = { http: 32 * 1024 * 1024, webxdc: 32 * 1024 * 1024 };
 const pendingBinary = new Map(); // core rpcId -> { msgId, kind, maxBytes, timer, done }
+const pendingDirectBinary = new Set(); // in-flight direct byte calls (until the wasm promise settles)
+const MAX_BINARY_IN_FLIGHT = 64;
 let binRpcSeq = 0;
 
 function binMaxB64Len(n) {
@@ -479,7 +481,10 @@ function startBinaryCall(d) {
   const cap = BIN_CAPS[d.kind];
   const accountId = Number(d.accountId);
   if (!cap || !Number.isInteger(accountId) || accountId <= 0) return binFail(d.id, "bad binary request");
-  if (pendingBinary.size >= 64) return binFail(d.id, "too many binary requests in flight");
+  // Direct byte calls share the same cap: each can buffer up to 32 MiB.
+  if (pendingBinary.size + pendingDirectBinary.size >= MAX_BINARY_IN_FLIGHT) {
+    return binFail(d.id, "too many binary requests in flight");
+  }
   const timeoutMs = Number.isFinite(Number(d.timeoutMs))
     ? Math.min(Math.max(Number(d.timeoutMs), 1), 120000)
     : 30000;
@@ -530,6 +535,12 @@ function startBinaryCall(d) {
 
 function runDirectBinaryCall(msgId, timeoutMs, maxBytes, label, invoke) {
   let settled = false;
+  // The slot is held until the wasm promise itself settles, not until the
+  // timeout fires: a call that times out but is still running keeps buffering,
+  // so releasing early would let timed-out calls pile up without bound.
+  const slot = {};
+  pendingDirectBinary.add(slot);
+  const release = () => { pendingDirectBinary.delete(slot); };
   const timer = self.setTimeout(() => {
     if (settled) return;
     settled = true;
@@ -539,6 +550,7 @@ function runDirectBinaryCall(msgId, timeoutMs, maxBytes, label, invoke) {
   Promise.resolve()
     .then(invoke)
     .then((res) => {
+      release();
       if (settled) return;
       settled = true;
       self.clearTimeout(timer);
@@ -561,6 +573,7 @@ function runDirectBinaryCall(msgId, timeoutMs, maxBytes, label, invoke) {
       self.postMessage({ type: "binary-ok", id: msgId, bytes: out, mimetype }, [out.buffer]);
     })
     .catch((err) => {
+      release();
       if (settled) return;
       settled = true;
       self.clearTimeout(timer);
@@ -568,11 +581,20 @@ function runDirectBinaryCall(msgId, timeoutMs, maxBytes, label, invoke) {
     });
 }
 
+const BIN_LINE_ID_RE = /"id"\s*:\s*(-\d+)/;
+
 function handleBinaryLine(line) {
   if (pendingBinary.size === 0 || typeof line !== "string") return false;
+  // Cheap prefilter: fallback binary rpc ids are negative (< -1e9). Do not
+  // JSON.parse every core line while a binary call is pending; parse only
+  // lines naming a pending negative id, then confirm the outer id matches.
+  const m = BIN_LINE_ID_RE.exec(line);
+  if (!m) return false;
+  const candidateId = Number(m[1]);
+  if (!pendingBinary.has(candidateId)) return false;
   let obj;
   try { obj = JSON.parse(line); } catch { return false; }
-  if (!obj || obj.id === undefined || obj.id === null) return false;
+  if (!obj || obj.id !== candidateId) return false;
   const ent = pendingBinary.get(obj.id);
   if (!ent) return false;
   self.clearTimeout(ent.timer);

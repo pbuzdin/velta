@@ -43,6 +43,7 @@ export const KARMA_RATES_PER_HOUR = Object.freeze({
 export const KARMA_MAX_ACCRUAL_MS = 15 * 60 * 1000; // per-gap accrual cap (sleep gaps don't dump hours at once)
 export const PROBATION_CLEAN_REQUIRED = 2;
 export const CLEAN_STREAK_MIN_GAP_MS = 30 * 1000; // clean observations closer than this count once
+export const GRADUATION_PROBE_GAP_MS = 60 * 1000; // 60s probe gap for ungraduated standbys (>= min clean gap)
 export const NET_TRANSITION_FREEZE_MS = 15 * 1000; // local network change freeze window
 export const CORE_KARMA_SCALE = 10; // core ui.velta.karma s is -1000..1000; pool karma is -100..100
 export const CORE_KARMA_MIN_SAMPLES = 3; // match core VELTA_KARMA_MIN_SAMPLES
@@ -112,7 +113,8 @@ export function createRelayEntry(addr, now = 0) {
 export function createRelayPoolState(now = 0) {
   return {
     version: 1,
-    enabled: true,
+    // Opt-in default: smart pool starts OFF until user enables it.
+    enabled: false,
     activeAddrs: [],
     lastSwapAt: 0,
     relays: {},
@@ -130,7 +132,7 @@ function cloneState(state) {
   }
   return {
     version: 1,
-    enabled: base.enabled !== false,
+    enabled: base.enabled === true,
     activeAddrs: Array.isArray(base.activeAddrs) ? [...base.activeAddrs] : [],
     lastSwapAt: Number.isFinite(base.lastSwapAt) ? base.lastSwapAt : 0,
     relays,
@@ -477,9 +479,10 @@ export function reconcilePool(state, relays, now, options = {}) {
         cleanStreak = Math.min(PROBATION_CLEAN_REQUIRED, cleanStreak + 1);
         lastCleanAt = now;
       }
-    } else if (isUnknownObservation(r)) {
-      // Paused cold standby: no state to judge, so keep the earned streak
-      // instead of resetting it on every reconcile.
+    } else if (isUnknownObservation(r) || (r.state === "connecting" && r.probeOk !== false)) {
+      // Paused cold standby (unknown) or transient IMAP "connecting" without a
+      // failed probe: neither clean nor a failure, so keep earned streak
+      // instead of resetting it on transient connect churn.
       cleanStreak = existing.cleanStreak || 0;
       lastCleanAt = existing.lastCleanAt || 0;
     }
@@ -581,13 +584,81 @@ export function reconcilePool(state, relays, now, options = {}) {
   const activeObs = next.activeAddrs.map(k => byKey.get(k));
   const offline = isDeviceOffline(activeObs, onlineHint);
 
-  // 5. Karma-based automatic failover (online only, with cooldown + hysteresis).
+  // 5. Karma-based automatic failover (online only). Hard-down unpinned
+  // actives bypass SWAP_COOLDOWN_MS and margin and ALL swap in one pass against
+  // distinct graduated standbys; soft/karma swaps keep cooldown + margin and
+  // stay one per pass.
   let swapped = null;
+  const swappedInKeys = new Set();
+  const swappedOutKeys = new Set();
   const standbyPool = order
     .filter(k => !next.activeAddrs.includes(k) && !next.relays[k].manualDisabled)
     .slice(0, maxStandby);
 
+  const sortedHealthyStandbys = () =>
+    standbyPool
+      .filter(k => {
+        if (swappedInKeys.has(k) || next.activeAddrs.includes(k)) return false;
+        const r = byKey.get(k);
+        // Auto-swap only into probation-graduated standbys not known-unhealthy.
+        const knownUnhealthy = UNHEALTHY_STATES.has(r.state) || r.probeOk === false;
+        return !knownUnhealthy && next.relays[k].cleanStreak >= PROBATION_CLEAN_REQUIRED;
+      })
+      .sort((a, b) => {
+        const ka = effectiveKarma(next.relays[a], byKey.get(a));
+        const kb = effectiveKarma(next.relays[b], byKey.get(b));
+        if (ka !== kb) return kb - ka;
+        return order.indexOf(a) - order.indexOf(b);
+      });
+
+  const applySwap = (outKey, inKey) => {
+    if (!inKey) return false;
+    const idx = next.activeAddrs.indexOf(outKey);
+    if (idx < 0) return false;
+    const outRelay = byKey.get(outKey);
+    const outEntry = next.relays[outKey];
+    const stillReachable = !HARD_FAIL_STATES.has(outRelay.state) && outRelay.probeOk !== false;
+    next.activeAddrs[idx] = inKey;
+    next.lastSwapAt = now;
+    next.relays[inKey].lastKeepaliveAt = now;
+    next.relays[inKey].keepaliveUntil = null;
+    next.relays[inKey].drainingUntil = null;
+    outEntry.drainingUntil = stillReachable ? now + drainWindowMs : null;
+    swappedInKeys.add(inKey);
+    swappedOutKeys.add(outKey);
+    if (!swapped) {
+      swapped = {
+        outAddr: outRelay.addr,
+        inAddr: byKey.get(inKey).addr,
+        reason: outRelay.state || "karma",
+        draining: stillReachable,
+      };
+    }
+    return true;
+  };
+
   if (allowAutoSwap && !offline && standbyPool.length > 0) {
+    // 5a. Hard-down actives first, bypassing cooldown and hysteresis.
+    const hardFailActives = next.activeAddrs
+      .filter(k => !next.relays[k].pinned)
+      .filter(k => {
+        const r = byKey.get(k);
+        return HARD_FAIL_STATES.has(r.state) || r.probeOk === false;
+      })
+      .sort((a, b) => {
+        const ka = effectiveKarma(next.relays[a], byKey.get(a));
+        const kb = effectiveKarma(next.relays[b], byKey.get(b));
+        if (ka !== kb) return ka - kb;
+        return order.indexOf(a) - order.indexOf(b);
+      });
+    for (const outKey of hardFailActives) {
+      if (!next.activeAddrs.includes(outKey)) continue;
+      const inKey = sortedHealthyStandbys()[0];
+      if (!inKey) break;
+      applySwap(outKey, inKey);
+    }
+
+    // 5b. Remaining soft/karma failover subject to cooldown + margin.
     const cooldownOk = next.lastSwapAt === 0 || (now - next.lastSwapAt) >= cooldownMs;
     if (cooldownOk) {
       const unhealthyActives = next.activeAddrs
@@ -603,56 +674,11 @@ export function reconcilePool(state, relays, now, options = {}) {
         const outKey = unhealthyActives[0];
         const outRelay = byKey.get(outKey);
         const outEntry = next.relays[outKey];
-
-        // Auto-swap only into probation-graduated standbys (2 clean
-        // observations >= CLEAN_STREAK_MIN_GAP_MS apart) that are not
-        // currently known-unhealthy. A paused cold standby has no state
-        // (unknown) but keeps its earned streak, so it can still swap in.
-        // Manual Promote bypasses probation via pinned/activeAddrs.
-        const healthyStandbys = standbyPool
-          .filter(k => {
-            const r = byKey.get(k);
-            const knownUnhealthy = UNHEALTHY_STATES.has(r.state) || r.probeOk === false;
-            return !knownUnhealthy && next.relays[k].cleanStreak >= PROBATION_CLEAN_REQUIRED;
-          })
-          .sort((a, b) => {
-            const ka = effectiveKarma(next.relays[a], byKey.get(a));
-            const kb = effectiveKarma(next.relays[b], byKey.get(b));
-            if (ka !== kb) return kb - ka;
-            return order.indexOf(a) - order.indexOf(b);
-          });
-
-        const inKey = healthyStandbys[0];
-        // A hard-down outgoing relay (down/offline/unreachable/error or a
-        // failed probe) skips the hysteresis margin so failover happens on
-        // the first eligible reconcile; soft degradation and ranking swaps
-        // keep the margin to avoid flapping.
+        const inKey = sortedHealthyStandbys()[0];
         const outHardFail = HARD_FAIL_STATES.has(outRelay.state) || outRelay.probeOk === false;
-        // The karma comparison itself is skipped too: a paused standby does
-        // not accrue uptime karma while the active relay does, so requiring
-        // standby >= outgoing would still stall failover for many minutes.
         const karmaAllows = outHardFail
-          || effectiveKarma(next.relays[inKey], byKey.get(inKey)) >= effectiveKarma(outEntry, outRelay) + hysteresisMargin;
-        if (inKey && karmaAllows) {
-          const idx = next.activeAddrs.indexOf(outKey);
-          next.activeAddrs[idx] = inKey;
-          next.lastSwapAt = now;
-          next.relays[inKey].lastKeepaliveAt = now;
-          next.relays[inKey].keepaliveUntil = null;
-          next.relays[inKey].drainingUntil = null;
-
-          // Short drain window if the swapped-out relay is still reachable on IMAP
-          // (e.g. degraded/delayed/ok rather than hard down/offline/unreachable).
-          const stillReachable = !HARD_FAIL_STATES.has(outRelay.state) && outRelay.probeOk !== false;
-          outEntry.drainingUntil = stillReachable ? now + drainWindowMs : null;
-
-          swapped = {
-            outAddr: outRelay.addr,
-            inAddr: byKey.get(inKey).addr,
-            reason: outRelay.state || "karma",
-            draining: stillReachable,
-          };
-        }
+          || (inKey != null && effectiveKarma(next.relays[inKey], byKey.get(inKey)) >= effectiveKarma(outEntry, outRelay) + hysteresisMargin);
+        if (inKey && karmaAllows) applySwap(outKey, inKey);
       }
     }
   }
@@ -684,7 +710,9 @@ export function reconcilePool(state, relays, now, options = {}) {
     for (const k of currentStandby) {
       const e = next.relays[k];
       if (e.drainingUntil != null) continue;
-      if (now - e.lastKeepaliveAt >= e.keepaliveIntervalMs) {
+      const ungraduatedProbeDue = e.cleanStreak < PROBATION_CLEAN_REQUIRED
+        && (now - e.lastKeepaliveAt) >= GRADUATION_PROBE_GAP_MS;
+      if (ungraduatedProbeDue || now - e.lastKeepaliveAt >= e.keepaliveIntervalMs) {
         e.keepaliveUntil = now + keepaliveWindowMs;
         e.lastKeepaliveAt = now;
         keepaliveStarted.add(k);
@@ -708,13 +736,16 @@ export function reconcilePool(state, relays, now, options = {}) {
     if (isDraining) drainingAddrs.push(r.addr);
     if (isKeepalive) keepaliveAddrs.push(r.addr);
 
-    const shouldEnable = isActive || isDraining || isKeepalive;
+    // Never auto-disable the core send-pinned relay (`sending`) unless the
+    // user explicitly opted it out in the pool (manualDisabled). Also
+    // re-enables a pool-paused pin so sender and pool never disagree.
+    const shouldEnable = isActive || isDraining || isKeepalive || (r.sending === true && !e.manualDisabled);
     const currentlyEnabled = r.enabled !== false;
 
     if (shouldEnable && !currentlyEnabled) {
       const reason = keepaliveStarted.has(k) || isKeepalive
         ? "keepalive_start"
-        : swapped && normAddr(swapped.inAddr) === k
+        : swappedInKeys.has(k)
           ? "failover"
           : "cap";
       actions.push({ type: "enable", addr: r.addr, reason });
@@ -723,7 +754,7 @@ export function reconcilePool(state, relays, now, options = {}) {
         ? "drain_complete"
         : keepaliveCompleted.has(k)
           ? "keepalive_end"
-          : swapped && normAddr(swapped.outAddr) === k
+          : swappedOutKeys.has(k)
             ? "failover"
             : "cap";
       actions.push({ type: "disable", addr: r.addr, reason });

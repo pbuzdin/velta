@@ -44,6 +44,7 @@ import { mutedChatAllows, mentionInMutedOn } from "./notify-policy.js";
 import { buildAvatarSvg, setFingerprintSource, fingerprintFor, fingerprintFromVcard, fingerprintGroups, cachedFingerprintIsDerived, relayAddresses } from "./avatar.js";
 import { ChatView, setAvatarProfileOpener, saveAttachmentFile, openAttachmentFile, syncChatViewState } from "./chat-view.js";
 import { mediaSectionsHtml, mountChatMedia } from "./chat-media.js";
+import { getChatStorageSize, invalidateChatStorageSize } from "./chat-storage-size.js";
 import { initCalls } from "./calls.js";
 import { callAllowedForChat, callAllowedForChatId } from "./call-policy.js";
 import { initWebxdc, openWebxdc, prefetchInfo, appIconUrl } from "./webxdc-manager.js";
@@ -149,7 +150,7 @@ function mountScanner(opts) {
   };
 }
 import { saveWsLink, joinWithWsLink } from "./ws-transport.js";
-import { preparePwaOnboarding, readPendingOnboarding, selectOnboardingRelay, planPwaOnboarding, clearPendingOnboarding, PWA_ONBOARDING_KEY } from "./pwa-onboarding.js";
+import { preparePwaOnboarding, readPendingOnboarding, selectOnboardingRelay, planPwaOnboarding, clearPendingOnboarding, configuredPwaJoinAccounts, parsePwaJoinAccountChoice, PWA_ONBOARDING_KEY } from "./pwa-onboarding.js";
 import { bindInviteCards, parseRelayInviteInput, relayClaimResult } from "./invite-cards.js";
 import { extractWsLink, acceptWsLink, openWsTransportSettings, refreshWsTransportStatus, wsTransportStatus, wsDrawerLabel, testHostFor } from "./ws-transport.js";
 import { scanTabAvailable, canShareLink, copyLink, shareLink, classifyScannedCode } from "./qr-actions.js";
@@ -1162,7 +1163,12 @@ function saveRelayPoolState(st) {
   relayPoolState = st;
   const id = core.accountId ?? "default";
   relayPoolAccountId = id;
-  try { localStorage.setItem(relayPoolStorageKey(id), serializeRelayPoolState(st)); } catch { /* quota/private mode */ }
+  try {
+    const key = relayPoolStorageKey(id);
+    const raw = serializeRelayPoolState(st);
+    // Skip localStorage write when serialized state is unchanged.
+    if (localStorage.getItem(key) !== raw) localStorage.setItem(key, raw);
+  } catch { /* quota/private mode */ }
 }
 
 async function applyRelayPoolActions(actions) {
@@ -1174,15 +1180,15 @@ async function applyRelayPoolActions(actions) {
   }
 }
 
-async function syncRelayPool(parsedSegs = null) {
+async function syncRelayPool(parsedSegs = null, known = null) {
   if (relayPoolBusy || core.backend?.kind === "mock") return;
   if (!core.listTransports || !core.listTransportStates || !core.setTransportEnabled) return;
   const epoch = core.accountEpoch;
   relayPoolBusy = true;
   try {
     const [transports, states, rawCoreKarma] = await Promise.all([
-      core.listTransports(),
-      core.listTransportStates().catch(() => []),
+      Array.isArray(known?.transports) ? Promise.resolve(known.transports) : core.listTransports(),
+      Array.isArray(known?.states) ? Promise.resolve(known.states) : core.listTransportStates().catch(() => []),
       core.getConfig ? core.getConfig("ui.velta.karma").catch(() => null) : Promise.resolve(null),
     ]);
     if (!accountIsCurrent(epoch) || !Array.isArray(transports) || !transports.length) return;
@@ -2901,6 +2907,49 @@ function syncChatCategoryBar() {
   }
 }
 
+// Longest increasing subsequence of current DOM positions (by target order):
+// elements on an LIS stay in place while only non-LIS rows are moved.
+function lisKeepItems(seq) {
+  const tails = [];
+  const tailPos = [];
+  const prev = new Array(seq.length).fill(-1);
+  for (let i = 0; i < seq.length; i++) {
+    const v = seq[i].domPos;
+    let lo = 0, hi = tails.length;
+    while (lo < hi) {
+      const mid = (lo + hi) >> 1;
+      if (tails[mid] < v) lo = mid + 1; else hi = mid;
+    }
+    tails[lo] = v;
+    if (lo > 0) prev[i] = tailPos[lo - 1];
+    tailPos[lo] = i;
+  }
+  const out = [];
+  for (let k = tailPos.length ? tailPos[tailPos.length - 1] : -1; k >= 0; k = prev[k]) out.push(seq[k].item);
+  return new Set(out);
+}
+
+function reconcileListOrder(list, items, anchor, kids) {
+  const domPos = new Map();
+  for (let i = 0; i < kids.length; i++) if (!domPos.has(kids[i])) domPos.set(kids[i], i);
+  const seq = [];
+  for (const el of items) if (domPos.has(el)) seq.push({ item: el, domPos: domPos.get(el) });
+  const keep = lisKeepItems(seq);
+  const want = new Set(items);
+  let ref = null;
+  for (let i = items.length - 1; i >= 0; i--) {
+    const el = items[i];
+    if (keep.has(el)) { ref = el; continue; }
+    list.insertBefore(el, ref);
+    ref = el;
+  }
+  for (const child of Array.from(list.children || [])) {
+    if (child === anchor || want.has(child)) continue;
+    child.remove();
+  }
+  if (anchor) list.appendChild(anchor);
+}
+
 function renderChatList() {
   if (globalThis.__veltaAppEvaluating) { chatListRenderDeferred = true; return; }
   listCollapse?.refreshBadge();
@@ -2918,7 +2967,8 @@ function renderChatList() {
   // touches only the chats whose data actually changed.
   const existing = new Map();
   const ghosts = new Map();
-  for (const child of [...list.children]) {
+  const kids = Array.from(list.children || []);
+  for (const child of kids) {
     if (child.tagName === "VELTA-CHAT-ITEM") {
       const id = Number(child.getAttribute("chat-id"));
       if (visibleIds.has(id)) existing.set(id, child);
@@ -2975,17 +3025,12 @@ function renderChatList() {
   // showed as the chat list rerendering on any activity anywhere.
   const link = document.getElementById("archived-link");
   const anchor = link?.parentNode === list ? link : null;
-  const sameOrder = items.length === list.children.length - (anchor ? 1 : 0) &&
-    items.every((el, i) => list.children[i] === el);
+  const sameOrder = items.length === kids.length - (anchor ? 1 : 0) &&
+    items.every((el, i) => kids[i] === el);
   if (!sameOrder) {
-    anchor?.remove(); // syncArchivedLink() re-appends it last
-    let ref = list.firstChild;
-    for (const el of items) {
-      if (el === ref) { ref = ref.nextSibling; continue; }
-      list.insertBefore(el, ref); // move a displaced row or insert a fresh one
-    }
-    while (ref) { const next = ref.nextSibling; ref.remove(); ref = next; }
-    if (anchor) list.appendChild(anchor);
+    // Keyed LIS reconciliation: move only non-LIS displaced rows (not N-1
+    // siblings) and leave unchanged runs in place.
+    reconcileListOrder(list, items, anchor, kids);
   }
   if (!chats.length && !(archivedCount && state.chatCategory === "all" && !state.query)) {
     const empty = document.createElement("div");
@@ -3098,47 +3143,69 @@ function createChatItemGhost(chat) {
 // is cached, via a batched item fetch when the list is windowed (#682) — and
 // a full row that leaves the margin downgrades back to a ghost, so a
 // 1000-chat list keeps about a screen of DOM mounted instead of ~25k nodes.
+// Persistent observer: reconcile observed nodes by key instead of
+// disconnecting and re-observing all N rows on every chat-list event.
 let chatItemGhostIO = null;
+let chatItemObserved = new Set();
+let chatItemGhostList = null;
+function ghostIoUnobserve(el) {
+  if (!chatItemGhostIO) return;
+  chatItemGhostIO.unobserve?.(el);
+  chatItemObserved.delete(el);
+}
+function ghostIoObserve(el) {
+  if (!chatItemGhostIO || chatItemObserved.has(el)) return;
+  chatItemGhostIO.observe(el);
+  chatItemObserved.add(el);
+}
 function watchChatItemGhosts(list) {
-  if (typeof IntersectionObserver !== "function") return;
-  chatItemGhostIO?.disconnect();
-  const targets = [...(list.children || [])].filter(el =>
-    (el.tagName === "VELTA-CHAT-ITEM" || el.classList?.contains?.("chat-item-ghost"))
-    && el.getAttribute?.("chat-id") != null);
-  if (!targets.length) return;
-  chatItemGhostIO = new IntersectionObserver(entries => {
-    const needItems = [];
-    const chatById = new Map(state.chats.map(chat => [chat.id, chat]));
-    for (const entry of entries) {
-      const el = entry.target;
-      if (entry.isIntersecting) {
-        if (!el.classList?.contains?.("chat-item-ghost")) continue;
-        chatItemGhostIO.unobserve(el);
-        const chat = chatById.get(Number(el.getAttribute("chat-id")));
-        if (!chat) { el.remove(); continue; }
-        if (chat.ghost) { needItems.push(chat.id); continue; } // #682: fetch, then mount
-        const row = createChatItem(chat, chat.id === (state.pendingChatId ?? state.activeChatId));
-        el.replaceWith(row);
-        chatItemGhostIO.observe(row);
-      } else if (el.tagName === "VELTA-CHAT-ITEM") {
-        // Downgrade a far-off-screen row back to a placeholder. Skipped
-        // while the list is not on screen (a hidden view/tab reports every
-        // row as non-intersecting) and for the open chat's row.
-        if (listView !== "chats" || document.hidden) continue;
-        const id = Number(el.getAttribute("chat-id"));
-        if (id === (state.pendingChatId ?? state.activeChatId)) continue;
-        chatItemGhostIO.unobserve(el);
-        const ghost = createChatItemGhost({ id });
-        el.replaceWith(ghost);
-        chatItemGhostIO.observe(ghost);
-        // Windowed lists also drop the item data, so resume / tick refreshes
-        // stay O(visible): the ghost refetches on its next approach.
-        if (chatItemCache?.windowed) chatItemCache.byId.delete(id);
+  if (typeof IntersectionObserver !== "function" || !list) return;
+  if (!chatItemGhostIO || chatItemGhostList !== list) {
+    if (chatItemGhostIO) { chatItemGhostIO.disconnect(); chatItemObserved.clear(); }
+    chatItemGhostList = list;
+    chatItemGhostIO = new IntersectionObserver(entries => {
+      const needItems = [];
+      let chatById = null;
+      for (const entry of entries) {
+        const el = entry.target;
+        if (entry.isIntersecting) {
+          if (!el.classList?.contains?.("chat-item-ghost")) continue;
+          ghostIoUnobserve(el);
+          if (!chatById) chatById = new Map(state.chats.map(chat => [chat.id, chat]));
+          const chat = chatById.get(Number(el.getAttribute("chat-id")));
+          if (!chat) { el.remove(); continue; }
+          if (chat.ghost) { needItems.push(chat.id); continue; } // #682: fetch, then mount
+          const row = createChatItem(chat, chat.id === (state.pendingChatId ?? state.activeChatId));
+          el.replaceWith(row);
+          ghostIoObserve(row);
+        } else if (el.tagName === "VELTA-CHAT-ITEM") {
+          // Downgrade a far-off-screen row back to a placeholder. Skipped
+          // while the list is not on screen (a hidden view/tab reports every
+          // row as non-intersecting) and for the open chat's row.
+          if (listView !== "chats" || document.hidden) continue;
+          const id = Number(el.getAttribute("chat-id"));
+          if (id === (state.pendingChatId ?? state.activeChatId)) continue;
+          ghostIoUnobserve(el);
+          const ghost = createChatItemGhost({ id });
+          el.replaceWith(ghost);
+          ghostIoObserve(ghost);
+          // Windowed lists also drop the item data, so resume / tick refreshes
+          // stay O(visible): the ghost refetches on its next approach.
+          if (chatItemCache?.windowed) chatItemCache.byId.delete(id);
+        }
       }
-    }
-    if (needItems.length) hydrateChatItems(needItems);
-  }, { rootMargin: "600px 0px" });
-  for (const el of targets) chatItemGhostIO.observe(el);
+      if (needItems.length) hydrateChatItems(needItems);
+    }, { rootMargin: "600px 0px" });
+  }
+  const targets = new Set();
+  for (const el of list.children || []) {
+    if ((el.tagName === "VELTA-CHAT-ITEM" || el.classList?.contains?.("chat-item-ghost"))
+      && el.getAttribute?.("chat-id") != null) targets.add(el);
+  }
+  for (const el of [...chatItemObserved]) {
+    if (!targets.has(el)) ghostIoUnobserve(el);
+  }
+  for (const el of targets) ghostIoObserve(el);
 }
 const CHAT_ITEM_FULL_ROWS = 40;
 // Above this many chats a full refresh fetches items for the first screen
@@ -3168,10 +3235,11 @@ function hydrateChatItems(ids) {
       catch { continue; } // ghosts stay; a later render re-observes and retries
       if (!accountIsCurrent(epoch)) return;
       if (chatItemCache !== cache) continue; // a refresh replaced it; ghosts re-observe
+      const posById = new Map(state.chats.map((c, idx) => [c.id, idx]));
       for (const [id, chat] of fetched) {
         cache.byId.set(id, chat);
         if (!chat) continue;
-        const i = state.chats.findIndex(c => c.id === id);
+        const i = posById.get(id) ?? -1;
         if (i >= 0 && state.chats[i].ghost) state.chats[i] = chat;
       }
       if (listView !== "chats") continue;
@@ -4129,7 +4197,17 @@ async function showChatInfo(chat) {
       <div class="modal-list" data-common-list style="max-height:180px;overflow:auto"></div>
     </details>` : ""}`;
   // Name sits below the avatar now, so the head bar carries only the close.
-  const modal = showModal({ title: "", body });
+  let chatInfoClosed = false;
+  let disposeChatMediaView = null;
+  const modal = showModal({
+    title: "",
+    body,
+    onClose: () => {
+      chatInfoClosed = true;
+      try { disposeChatMediaView?.(); } catch {}
+      disposeChatMediaView = null;
+    },
+  });
   // #470 Velta Dash row: On / Not yet / Off; tap for the explainer.
   const dashRow = body.querySelector("[data-dash]");
   if (dashRow) {
@@ -4183,10 +4261,10 @@ async function showChatInfo(chat) {
   if (!mediaChatId && chat.contactId && core.getChatIdByContactId) {
     try { mediaChatId = await core.getChatIdByContactId(chat.contactId) || null; } catch { mediaChatId = null; }
   }
-  if (body.querySelector("[data-media]") && mediaChatId) {
-    mountChatMedia(body, {
+  if (!chatInfoClosed && body.querySelector("[data-media]") && mediaChatId) {
+    const mediaView = mountChatMedia(body, {
       core, chatId: mediaChatId, fileUrl, chat,
-      isCurrent: () => accountIsCurrent(epoch) && body.isConnected,
+      isCurrent: () => !chatInfoClosed && accountIsCurrent(epoch) && body.isConnected,
       appInfo: (id) => prefetchInfo(id),
       appIconUrl: (id, icon) => appIconUrl(id, icon),
       onOpen: (kind, m) => openChatMediaItem(kind, m),
@@ -4196,6 +4274,8 @@ async function showChatInfo(chat) {
         catch (err) { if (!/cancel/i.test(String(err?.message || err))) toast(t("Couldn't save: ") + (err?.message || err), 3000, { danger: true }); }
       },
     });
+    if (chatInfoClosed) mediaView.dispose?.();
+    else disposeChatMediaView = () => mediaView.dispose?.();
   }
 
   // Disappearing messages row: hydrate the current timer, open the editor.
@@ -4211,41 +4291,24 @@ async function showChatInfo(chat) {
     })();
     if (caps.canSetTimer) ephRow.addEventListener("click", () => openEphemeralDialog(chat, ephVal, epoch));
   }
-  // Storage row: sum attachment bytes across the whole chat (paged newest→
-  // oldest; text is negligible). Computed on sheet open — lazy by design,
-  // the core has no per-chat size API (see VENDORISSUES #10 sibling idea).
+  // Storage row: core aggregates attachment bytes in one get_chat_storage_bytes
+  // call (#1011); cached per account+chat until msgs-changed invalidates it.
   const storageVal = body.querySelector("[data-storage-val]");
   const runStorageSum = async () => {
     if (!storageVal) return;
     try {
-      let total = 0;
-      let beforeId = null;
-      let hasMore = true;
-      while (hasMore) {
-        // Sheet closed (or chat switched) → stop burning RPCs on a row
-        // nobody is watching.
-        if (!storageVal.isConnected || !accountIsCurrent(epoch)) return;
-        const pageAt = performance.now();
-        const page = await core.getMessages(chat.id, { beforeId, limit: 500 });
-        chatView?.noteOpenStat?.("storage", performance.now() - pageAt);
-        if (!storageVal.isConnected || !accountIsCurrent(epoch)) return;
-        const msgs = page.messages || [];
-        // fileSize (not the core's raw fileBytes): rpc-core._mapMessage
-        // renames it, and the row consumes mapped messages.
-        for (const m of msgs) total += m.fileSize || 0;
-        // Huge groups walk for a while — show the count-up instead of a
-        // frozen "…".
-        storageVal.textContent = formatBytes(total) + "…";
-        hasMore = !!page.hasMore && msgs.length > 0;
-        // Pages are oldest→newest: chain from the SMALLEST id. Chaining
-        // the last (newest) id re-returns the same window forever —
-        // that was the 73 GB double-count.
-        beforeId = msgs.length ? Math.min(...msgs.map(m => m.id)) : null;
-        if (beforeId == null) break;
-      }
+      const at = performance.now();
+      const total = await getChatStorageSize(core, chat.id, {
+        onProgress: (bytes) => {
+          if (storageVal.isConnected && accountIsCurrent(epoch)) storageVal.textContent = formatBytes(bytes) + "…";
+        },
+        isCurrent: () => storageVal.isConnected && accountIsCurrent(epoch),
+      });
+      chatView?.noteOpenStat?.("storage", performance.now() - at);
+      if (!storageVal.isConnected || !accountIsCurrent(epoch)) return;
       storageVal.textContent = formatBytes(total);
     } catch {
-      storageVal.textContent = "—";
+      if (storageVal.isConnected && accountIsCurrent(epoch)) storageVal.textContent = "—";
     }
   };
   if (storageVal) runStorageSum();
@@ -4275,7 +4338,8 @@ async function showChatInfo(chat) {
         toast(deleted ? (deleted === 1 ? t("1 message deleted") : t("Messages deleted: {n}", { n: deleted })) : t("Nothing older than that"));
         if (deleted) {
           // The open chat view refreshes itself via msgs-changed; the sheet
-          // reopens below and the Storage row recomputes.
+          // reopens below and the Storage row recomputes from fresh bytes.
+          invalidateChatStorageSize(chat.id, core.accountId);
           refreshChatList();
         }
       } catch (err) {
@@ -6400,25 +6464,14 @@ async function createAccountFromRelayInvite(host, token) {
   }
 }
 
-// Resume a one-tap PWA invite after the worker reload. No nickname, relay,
-// proxy or confirmation screen: opening the private link was the user's tap.
-// Keep the pending invite until the account exists so a failed probe or
-// signup runs again on the next load.
-// The browser "already has an account" when the current profile is
-// configured, or when another profile in this browser is (then switch to it).
-async function pwaBrowserAccount() {
-  if (state.account?.configured) return true;
-  if (!core.getAllAccounts) return false;
-  let accounts = [];
-  try { accounts = await core.getAllAccounts(); } catch { return false; }
-  const other = accounts.find(a => a.configured);
-  if (!other) return false;
-  if (core.switchAccount && !other.isCurrent) {
-    await core.switchAccount(other.id);
-    state.account = await core.getAccount();
-    await accountRefreshPromise;
-  }
-  return !!state.account?.configured;
+// Resume a one-tap PWA invite after the worker reload. v2 links create a
+// profile without a nickname/relay screen; v3 group links on a browser that
+// already has a profile always ask explicitly which profile joins before
+// secure_join (see confirmPwaGroupJoin). Keep the pending invite until the
+// user confirms or dismisses, or account exists so a failed signup retries.
+async function pwaConfiguredAccounts() {
+  if (!core.getAllAccounts) return [];
+  try { return await core.getAllAccounts(); } catch { return []; }
 }
 
 async function createPwaProfile(pending) {
@@ -6537,7 +6590,7 @@ async function firstUseGroupInvite(pending) {
 }
 
 // The pending group invite stays in sessionStorage, so after the restore
-// reloads the page, finishPwaOnboarding joins the group with that profile.
+// reloads the page, finishPwaOnboarding asks to confirm joining with it.
 async function restoreBackupForPwaGroup() {
   if (!core.importBackup) { toast(t("Restore is not available on this backend")); return; }
   const invoke = tauriInvoke();
@@ -6590,18 +6643,74 @@ async function secondDeviceForPwaGroup(pending) {
   if (!started) core.removeEventListener("imex-progress", onProg);
 }
 
+// Existing-profile group join (#796 / v3): secure_join exposes the joining
+// profile's address and key to group members, so always show a confirmation
+// modal naming the group and every configured profile by address before
+// secure_join. Never silently switch to another configured account: account
+// switch happens only when the user explicitly picks that account's button.
+// Dismiss or "Not now" clears the invite without joining.
+async function confirmPwaGroupJoin(pending, allAccounts) {
+  const eligible = configuredPwaJoinAccounts(allAccounts);
+  if (!eligible.length) {
+    clearPendingOnboarding();
+    splashSession?.showActions();
+    return false;
+  }
+  const choice = await pwaChoiceModal(
+    "Join a group",
+    pwaGroupText(pending, t("Pick which profile joins the group. Your address and key are shared with the group during joining.")),
+    [
+      ...eligible.map((a, i) => ({
+        id: "join:" + a.id,
+        label: a.addr ? t("Join as {addr}", { addr: a.addr }) : t("Join"),
+        primary: i === 0,
+      })),
+      { id: "later", label: t("Not now") },
+    ],
+  );
+  const accountId = parsePwaJoinAccountChoice(choice, allAccounts);
+  if (!accountId) {
+    clearPendingOnboarding();
+    splashSession?.showActions();
+    return false;
+  }
+  const target = eligible.find(a => a.id === accountId);
+  if (!target) {
+    splashSession?.showActions();
+    return false;
+  }
+  splashSession?.hide();
+  if (!target.isCurrent) {
+    if (!core.switchAccount) {
+      errToast(t("Could not switch to the selected account"), 6000);
+      splashSession?.showActions();
+      return false;
+    }
+    await core.switchAccount(accountId);
+    state.account = await core.getAccount();
+    await accountRefreshPromise;
+  }
+  const after = configuredPwaJoinAccounts(await pwaConfiguredAccounts());
+  if (!after.some(a => a.id === accountId && a.isCurrent)) {
+    errToast(t("Could not switch to the selected account"), 6000);
+    splashSession?.showActions();
+    return false;
+  }
+  // joinPwaGroup clears the pending invite once secure_join accepts it and
+  // checks accountIsCurrent(epoch) across its awaits.
+  return joinPwaGroup(pending);
+}
+
 async function finishPwaOnboarding() {
   const pending = readPendingOnboarding();
   if (!pending) return false;
   if (!pwaOnboardingBoot.registry) throw new Error(pwaOnboardingBoot.error || t("PWA onboarding is unavailable"));
-  const configured = await pwaBrowserAccount();
+  const accounts = await pwaConfiguredAccounts();
+  const configured = !!state.account?.configured || accounts.some(a => a?.configured);
   const plan = planPwaOnboarding({ configured, group: pending.group });
   if (plan === "join") {
     // Never create another profile for a browser that already has one.
-    // joinPwaGroup clears the pending invite once secure_join accepts it.
-    splashSession?.hide();
-    await joinPwaGroup(pending);
-    return true;
+    return confirmPwaGroupJoin(pending, accounts);
   }
   if (plan === "already-configured") {
     clearPendingOnboarding();
@@ -8710,7 +8819,7 @@ async function openRelaysModal() {
   // The checkbox mirrors core Config::Autorelay ("1" = on, null/"0" = off).
   const poolEl = body.querySelector("[data-smart-pool]");
   if (poolEl) {
-    poolEl.checked = loadRelayPoolState().enabled !== false;
+    poolEl.checked = loadRelayPoolState().enabled === true;
     poolEl.addEventListener("change", async () => {
       const nextSt = { ...loadRelayPoolState(), enabled: poolEl.checked };
       saveRelayPoolState(nextSt);
@@ -8982,6 +9091,11 @@ async function openRelaysModal() {
         if (!ok || !accountIsCurrent(epoch)) return;
         try {
           await core.setSendRelay(tr.addr);
+          // Clear any pool-side disable/marks on the new sender and sync pool
+          // immediately so pool and sender never disagree.
+          const pinObs = transports.map(x => ({ addr: x.addr, enabled: x.addr === tr.addr ? true : stateByAddr.get(x.addr) !== false }));
+          saveRelayPoolState(manualToggle(loadRelayPoolState(), tr.addr, true, pinObs, Date.now()).state);
+          await syncRelayPool();
           toast(t("Sending via {addr}", { addr: tr.addr }));
           state.account = await core.getAccount();
           rebuildDrawer();
@@ -9707,7 +9821,10 @@ async function boot() {
     core.addEventListener("call-ended", ev => {
       recordCallEnded(ev?.detail?.chatId);
     });
-    core.addEventListener("msgs-changed", () => {
+    core.addEventListener("msgs-changed", (ev) => {
+      // Also fires on incoming mail, deletes and download-state changes; only
+      // the affected chat's cached storage byte count drops (0 = unknown scope).
+      invalidateChatStorageSize(ev?.detail?.chatId || 0, core.accountId);
       if (!incrementalChatList()) scheduleChatListRefresh();
       // Local chat (and any transport without push-to-view) relies on this to
       // pull new messages into the open chat without waiting for the 20s tick.

@@ -2595,10 +2595,17 @@ export class ChatView {
       return sorted;
     }
     const newItems = this._annotateMessages(sorted, null);
-    const merged = [...this.items, ...newItems];
-    const msgItems = merged.filter(i => i.type === "msg").sort((a, b) => cmpMsgChrono(a.msg, b.msg));
-    let mi = 0;
-    for (let i = 0; i < merged.length; i++) if (merged[i].type === "msg") merged[i] = msgItems[mi++];
+    // Linear merge of two already-ordered sequences instead of concatenating
+    // and re-sorting the whole window (O(N) merge, not O(N log N) per late batch).
+    const merged = new Array(this.items.length + newItems.length);
+    let i = 0, j = 0, k = 0;
+    while (i < this.items.length && j < newItems.length) {
+      const a = this.items[i], b = newItems[j];
+      const takeOld = a.type !== "msg" || (b.type === "msg" && cmpMsgChrono(a.msg, b.msg) <= 0);
+      merged[k++] = takeOld ? this.items[i++] : newItems[j++];
+    }
+    while (i < this.items.length) merged[k++] = this.items[i++];
+    while (j < newItems.length) merged[k++] = newItems[j++];
     let lastDay = null;
     for (const it of merged) {
       if (it.type !== "msg") continue;

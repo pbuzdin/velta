@@ -219,19 +219,40 @@ fn obtain_key(root: &Path, opts: &UnlockOptions) -> Result<Option<DbKey>> {
     )
 }
 
-/// Hand the key to the core the only way it accepts it: `VELTA_DB_KEY` in
-/// this process (#178). Any inherited value is dropped first, so the key is
-/// never taken from the environment. Must run before threads that read the
-/// environment start and before `Accounts::new`.
+// Session hex key held in memory only (zeroized on drop/replace) for piping
+// to a re-executed binary after self-update. Never placed in process env.
+static SESSION_DB_KEY_HEX: std::sync::OnceLock<
+    std::sync::RwLock<Option<zeroize::Zeroizing<String>>>,
+> = std::sync::OnceLock::new();
+
+fn session_key_store() -> &'static std::sync::RwLock<Option<zeroize::Zeroizing<String>>> {
+    SESSION_DB_KEY_HEX.get_or_init(|| std::sync::RwLock::new(None))
+}
+
+/// In-memory session key hex for post-update `exec` pipe handoff (never env).
+pub(crate) fn session_key_hex_for_restart() -> Option<zeroize::Zeroizing<String>> {
+    session_key_store()
+        .read()
+        .unwrap_or_else(|e| e.into_inner())
+        .clone()
+}
+
+/// Hand the key to core in memory via `set_velta_db_key` and drop any
+/// inherited `VELTA_DB_KEY` from env, so the DEK never appears in
+/// `/proc/<pid>/environ` or child process environments. Must run before
+/// threads that read the environment start and before `Accounts::new`.
 fn install_core_key(key: Option<&DbKey>) {
+    let core_key = key.map(|k| k.core_form().to_string());
+    deltachat::accounts::set_velta_db_key(core_key);
+    {
+        let mut slot = session_key_store()
+            .write()
+            .unwrap_or_else(|e| e.into_inner());
+        *slot = key.map(|k| zeroize::Zeroizing::new(k.hex().to_owned()));
+    }
     // SAFETY: called from `main` before the tokio runtime (and any other
     // thread) is created.
-    unsafe {
-        match key {
-            Some(k) => std::env::set_var("VELTA_DB_KEY", &*k.core_form()),
-            None => std::env::remove_var("VELTA_DB_KEY"),
-        }
-    }
+    unsafe { std::env::remove_var("VELTA_DB_KEY") };
 }
 
 fn no_keyring_error() -> anyhow::Error {
@@ -322,6 +343,11 @@ fn show_generated_key(key: &DbKey) -> Result<()> {
     Ok(())
 }
 
+/// Bare Enter must NOT save an unencrypted DEK to disk: explicit y/yes only.
+fn wants_keyfile_save(answer: &str) -> bool {
+    matches!(answer.trim().to_ascii_lowercase().as_str(), "y" | "yes")
+}
+
 /// Offer to keep `key` in the per-user key file. Returns true when saved.
 /// `keyfile` is `None` when the file must not be used (`--desktop-profile`).
 fn offer_save_to_keyfile(keyfile: Option<&Path>, key: &DbKey) -> Result<bool> {
@@ -330,15 +356,12 @@ fn offer_save_to_keyfile(keyfile: Option<&Path>, key: &DbKey) -> Result<bool> {
     };
     let shown = sanitize_line(&path.display().to_string());
     let Some(answer) = security::read_plain_line(&format!(
-        "Save this key to {shown} (mode 0600, unencrypted on disk)? [Y/n]: "
+        "Save this key to {shown} (mode 0600, unencrypted on disk)? [y/N]: "
     ))?
     else {
         return Ok(false);
     };
-    if !matches!(
-        answer.trim().to_ascii_lowercase().as_str(),
-        "" | "y" | "yes"
-    ) {
+    if !wants_keyfile_save(&answer) {
         return Ok(false);
     }
     match security::save_key_to_file(path, key) {
@@ -1287,6 +1310,16 @@ pub async fn configured_account_ids(client: &Client) -> Vec<u32> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn keyfile_save_prompt_requires_explicit_yes() {
+        for no in ["", " ", "\n", "n", "N", "no", "nah", "2", "true"] {
+            assert!(!super::wants_keyfile_save(no), "must not save for {no:?}");
+        }
+        for yes in ["y", "Y", "yes", "YES", "  yes  "] {
+            assert!(super::wants_keyfile_save(yes), "should save for {yes:?}");
+        }
+    }
+
     use super::*;
 
     #[test]

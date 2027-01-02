@@ -24,7 +24,7 @@ function normInitial(raw) {
 }
 
 function blankState(now = T0) {
-  return createRelayPoolState(now);
+  return { ...createRelayPoolState(now), enabled: true };
 }
 
 function stateWith(addrs, entries = {}, now = T0) {
@@ -314,6 +314,102 @@ export function buildVectorDoc() {
         rec(T0 + 150_000, [], { transitionAt: T0 - 60_000 }),
         rec(T0 + 210_000, [obs("u@r2.example", { state: "ok" }), obs("u@r5.example", { state: "ok" }), obs("u@r6.example", { state: "ok" })], { transitionAt: T0 - 60_000 }),
         rec(T0 + 270_000, [obs("u@r5.example", { state: "ok" })], { transitionAt: T0 - 60_000 }),
+      ],
+    });
+  }
+
+
+  {
+    // Opt-in default OFF: passive observation only, zero enable/disable actions.
+    scenarios.push({
+      name: "default opt-in OFF pool is passive and never toggles relays",
+      initial: createRelayPoolState(T0),
+      steps: [
+        rec(T0, [obs("u@r1.example"), obs("u@r2.example", { state: "down", probeOk: false }), obs("u@r3.example", { enabled: true })]),
+        rec(T0 + 120_000, [obs("u@r1.example", { state: "down", probeOk: false }), obs("u@r2.example"), obs("u@r3.example")]),
+      ],
+    });
+  }
+
+  {
+    // Core send pin never auto-disabled; a pool-disabled pin gets re-enabled.
+    const init = stateWith(["u@r1.example"], {}, T0);
+    init.relays["u@r2.example"] = { ...createRelayEntry("u@r2.example", T0), cleanStreak: 2, lastCleanAt: T0 };
+    scenarios.push({
+      name: "send pin protected from pool disable and re-enabled when paused",
+      initial: normInitial(init),
+      steps: [
+        rec(T0 + 10_000, [obs("u@r1.example", { sending: false }), obs("u@r2.example", { enabled: true, sending: true }), obs("u@r3.example", { enabled: true, sending: false })]),
+        rec(T0 + 20_000, [obs("u@r1.example", { sending: false }), obs("u@r2.example", { enabled: false, sending: true }), obs("u@r3.example", { enabled: true, sending: false })]),
+      ],
+    });
+  }
+
+  {
+    // Sequential hard-down outage inside 5m cooldown bypasses cooldown on second outage;
+    // and maxActive=3 double hard-down swaps both in one pass to distinct standbys.
+    const init = stateWith(["u@r1.example", "u@r2.example"], {}, T0);
+    for (const a of ["u@r3.example", "u@r4.example"]) {
+      init.relays[a] = { ...createRelayEntry(a, T0), cleanStreak: 2, lastCleanAt: T0 };
+    }
+    const r1Down = [obs("u@r1.example", { state: "down", probeOk: false, sending: false }), obs("u@r2.example", { sending: false }), obs("u@r3.example", { enabled: false, state: null, probeOk: null }), obs("u@r4.example", { enabled: false, state: null, probeOk: null })];
+    scenarios.push({
+      name: "hard-down swaps bypass cooldown on sequential double outage",
+      initial: normInitial(init),
+      steps: [
+        rec(T0 + 30_000, r1Down),
+        rec(T0 + 40_000, [obs("u@r1.example", { enabled: false, state: "down", probeOk: false, sending: false }), obs("u@r2.example", { state: "down", probeOk: false, sending: false }), obs("u@r3.example"), obs("u@r4.example", { enabled: false, state: null, probeOk: null })]),
+      ],
+    });
+  }
+
+  {
+    const init = stateWith(["u@r1.example", "u@r2.example", "u@r3.example"], {}, T0);
+    for (const a of ["u@r4.example", "u@r5.example"]) {
+      init.relays[a] = { ...createRelayEntry(a, T0), cleanStreak: 2, lastCleanAt: T0 };
+    }
+    init.lastSwapAt = T0 + 5_000;
+    const rows = [
+      obs("u@r1.example", { state: "down", probeOk: false, sending: false }),
+      obs("u@r2.example", { state: "down", probeOk: false, sending: false }),
+      obs("u@r3.example", { sending: false }),
+      obs("u@r4.example", { enabled: false, state: null, probeOk: null }),
+      obs("u@r5.example", { enabled: false, state: null, probeOk: null }),
+    ];
+    scenarios.push({
+      name: "maxActive 3 swaps two hard-down actives in one pass under cooldown",
+      initial: normInitial(init),
+      steps: [
+        { ...rec(T0 + 30_000, rows), maxActive: 3 },
+      ],
+    });
+  }
+
+  {
+    // Transient connecting observation preserves cleanStreak; failed probe still resets.
+    const init = stateWith(["u@r1.example", "u@r2.example"], { "u@r1.example": {}, "u@r2.example": {} }, T0);
+    init.relays["u@r3.example"] = { ...createRelayEntry("u@r3.example", T0), cleanStreak: 2, lastCleanAt: T0 };
+    scenarios.push({
+      name: "connecting observation preserves cleanStreak but failed probe resets it",
+      initial: normInitial(init),
+      steps: [
+        rec(T0 + 45_000, [obs("u@r1.example"), obs("u@r2.example"), obs("u@r3.example", { enabled: false, state: "connecting", probeOk: null })]),
+        rec(T0 + 50_000, [obs("u@r1.example"), obs("u@r2.example"), obs("u@r3.example", { enabled: true, state: "connecting", probeOk: false })]),
+      ],
+    });
+  }
+
+  {
+    // Ungraduated standby probed on 60s graduation gap instead of waiting 3-6 days.
+    const init = stateWith(["u@r1.example", "u@r2.example"], {}, T0);
+    scenarios.push({
+      name: "ungraduated standby gets graduation probe after 60s gap",
+      initial: normInitial(init),
+      steps: [
+        rec(T0, [obs("u@r1.example"), obs("u@r2.example"), obs("u@r3.example", { enabled: false })]),
+        rec(T0 + 59_999, [obs("u@r1.example"), obs("u@r2.example"), obs("u@r3.example", { enabled: false })]),
+        rec(T0 + 60_000, [obs("u@r1.example"), obs("u@r2.example"), obs("u@r3.example", { enabled: false })]),
+        rec(T0 + 65_000, [obs("u@r1.example"), obs("u@r2.example"), obs("u@r3.example", { enabled: true })]),
       ],
     });
   }

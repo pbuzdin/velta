@@ -1469,6 +1469,9 @@ export class JsonRpcCore extends EventTarget {
       if (!isUnknownConfigKey(err)) throw err;
     }
     await this._call("set_config", accountId, SEND_TRANSPORT_KEY, addr);
+    // Unpause the chosen relay in core so a pool/pause disable cannot keep it
+    // off while UI shows it as sender. Best effort on older cores.
+    try { await this.setTransportEnabled(addr, true); } catch { /* old core */ }
   }
 
   // Removes the relay immediately (core 2.60.0+). The core refuses only to
@@ -2044,6 +2047,37 @@ export class JsonRpcCore extends EventTarget {
     const [t1, t2 = null, t3 = null] = types;
     if (!t1) return [];
     return await this._call("get_chat_media", this.accountId, chatId, t1, t2, t3);
+  }
+
+  // Stored attachment bytes of a chat (#1011): one core aggregation RPC
+  // instead of 500-message pages from the WebView. Falls back to paging on
+  // cores without get_chat_storage_bytes (e.g. older bundled sidecars).
+  async getChatStorageBytes(chatId, { onProgress = null, isCurrent = () => true } = {}) {
+    const { accountId, accountEpoch } = this;
+    if (!this._noChatStorageBytes) {
+      try {
+        const n = await this._call("get_chat_storage_bytes", accountId, chatId);
+        return Number(n) || 0;
+      } catch (error) {
+        const msg = String(error?.message || error);
+        if (!/method not found|-32601|unknown method|Unexpected RPC/i.test(msg)) throw error;
+        this._noChatStorageBytes = true;
+      }
+    }
+    let total = 0;
+    let beforeId = null;
+    let hasMore = true;
+    while (hasMore) {
+      if (!isCurrent() || !this._isCurrentAccount(accountEpoch)) break;
+      const page = await this.getMessages(chatId, { beforeId, limit: 500 });
+      const msgs = page.messages || [];
+      for (const m of msgs) total += m.fileSize || 0;
+      onProgress?.(total);
+      hasMore = !!page.hasMore && msgs.length > 0;
+      beforeId = msgs.length ? Math.min(...msgs.map(m => m.id)) : null;
+      if (beforeId == null) break;
+    }
+    return total;
   }
 
   // ChatId of the 1:1 chat with the contact, or null when there is none.

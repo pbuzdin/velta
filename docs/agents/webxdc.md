@@ -217,15 +217,21 @@ unit: tests/webxdc-pwa.test.mjs.
   one is drawn on the app card (`webxdc-widget.js`). Kinds: `poll`,
   `checklist`, `score`, `total`. Anything else leaves the card as it was.
 - A poll vote or a checklist tick sends the next widget with
-  `send_webxdc_status_update` (no `info` line) plus a delta marker at
+  `send_webxdc_status_update` (no `info` line) plus an `action` marker at
   `veltaWidget.action` (`{ aid, op: "vote", from, to }` or
-  `{ aid, op: "toggle", id, done }`). Folding updates in serial order applies
-  deltas onto current state (concurrent votes/different-item ticks merge
-  instead of clobbering whole snapshots) and falls back to the full snapshot
-  for updates without a valid action or on kind mismatch. Optimistic local
-  `pending` actions are overlaid on confirmed `cache` and each action is
-  removed only once its `aid` is read back in a stored update, so acks never
+  `{ aid, op: "toggle", id, done }`, `aid` = 8 random bytes hex). Core status
+  updates expose no sender contact id, so confirmed state folds **only
+  sanitized `parseWidget` snapshots by serial** (last valid widget update
+  wins; client `action.from` deltas are NEVER applied onto confirmed state
+  where they could be forged or replayed). Optimistic local `pending` actions
+  (capped at 64 per account+message) are overlaid on confirmed `cache` for
+  immediate local feedback and each action is removed only once a stored
+  update carries its `aid` **and** the same action payload (`sameWireAction`),
+  so forged acks with a mismatched action cannot clear it and acks never
   double-count; a failed send drops only its own unacknowledged `aid`.
+  Because sender attribution is unavailable, the widget renders with an
+  localized `Webxdc app` source caption and a dashed non-native frame
+  (`data-untrusted="true"`).
 - Sends are serialized per account+message and spaced by `sendUpdateInterval`
   (`core` global ratelimit interval): rapid taps queue and wait instead of
   being dropped. Bodies over `sendUpdateMaxSize` (UTF-8 bytes) are refused
@@ -243,7 +249,8 @@ unit: tests/webxdc-pwa.test.mjs.
   `ChatView._renderItem` repaints cached rows on reattach via `_wxPaint()`.
   Repaints preserve keyboard focus on an option button.
 - Widget text uses tokens verified on the `--bg-hover` card surface
-  (`--text` / `--lp-out-title` and `--lp-in-desc` / `--lp-out-desc` for meta,
+  (`--text` / `--lp-out-title` and `--lp-in-desc` / `--lp-out-desc` for meta
+  and `.webxdc-widget-source`,
   never opacity on inherited bubble text); `.is-mine` gets a 2px inset
   accent ring (transparent fill, so yellow custom accents cannot tint the
   text background below 4.5:1). Options are 44px tall. `widget-gallery` in

@@ -56,3 +56,23 @@ test("Android: capture requests are denied unless they come from the Velta UI or
   assert.equal(may("http://tauri.localhost"), true);
   for (const o of ["http://webxdc.localhost", "https://webxdc.localhost", "webxdc://localhost", "null", "", "https://evil.example", "http://tauri.localhost.evil.example"]) assert.equal(may(o), false, o);
 });
+
+
+test("Tauri local webxdc caps entries at 32 MiB, clears decrypted cache and delegates min_api to core", () => {
+  const arch = src("velta-app/src-tauri/src/webxdc_archive.rs");
+  const serve = src("velta-app/src-tauri/src/webxdc_serve.rs");
+  const lib = src("velta-app/src-tauri/src/lib.rs");
+  assert.ok(arch.includes("MAX_ENTRY_BYTES: u64 = 32 * 1024 * 1024"), "entry cap 32 MiB");
+  assert.ok(!arch.includes("Vec::with_capacity(size as usize)"), "never preallocates from untrusted size");
+  assert.ok(!serve.includes("manifest_min_api"), "naive manifest_min_api parser removed");
+  assert.ok(serve.includes("fn warm_archive(account: u32, msg: u32)"), "warm cache helper present");
+  const localFn = serve.slice(serve.indexOf("async fn local_webxdc_blob("), serve.indexOf("// ---------- #1012: app browser"));
+  const warmIdx = localFn.indexOf("warm_archive(account, msg)");
+  const rpcIdx = localFn.indexOf('"get_message"');
+  assert.ok(warmIdx > 0 && rpcIdx > warmIdx, "warm cache checked before get_message RPC");
+  assert.match(localFn, /if local_uses_core_fallback\(&name\) \{\s*return LocalBlob::Fallback;\s*\}/, "fallback route runs before warm cache and RPC");
+  assert.match(serve, /fn local_uses_core_fallback\(name: &str\) -> bool \{\s*matches!\(name, "index\.html" \| "icon\.png" \| "icon\.jpg"\)\s*\}/, "index.html and icons use core fallback");
+  assert.ok(lib.slice(lib.indexOf("async fn lock_now("), lib.indexOf("async fn lock_now(") + 2500).includes("webxdc_serve::clear_archive_cache()"), "lock_now clears archive cache");
+  const endFn = lib.slice(lib.indexOf("fn webxdc_end("), lib.indexOf("fn webxdc_end(") + 300);
+  assert.ok(endFn.includes("clear_archive_cache()"), "webxdc_end clears archive cache");
+});
