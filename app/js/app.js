@@ -149,7 +149,7 @@ function mountScanner(opts) {
   };
 }
 import { saveWsLink, joinWithWsLink } from "./ws-transport.js";
-import { preparePwaOnboarding, readPendingOnboarding, selectOnboardingRelay, planPwaOnboarding, clearPendingOnboarding, PWA_ONBOARDING_KEY } from "./pwa-onboarding.js";
+import { preparePwaOnboarding, readPendingOnboarding, selectOnboardingRelay, planPwaOnboarding, clearPendingOnboarding, configuredPwaJoinAccounts, parsePwaJoinAccountChoice, PWA_ONBOARDING_KEY } from "./pwa-onboarding.js";
 import { bindInviteCards, parseRelayInviteInput, relayClaimResult } from "./invite-cards.js";
 import { extractWsLink, acceptWsLink, openWsTransportSettings, refreshWsTransportStatus, wsTransportStatus, wsDrawerLabel, testHostFor } from "./ws-transport.js";
 import { scanTabAvailable, canShareLink, copyLink, shareLink, classifyScannedCode } from "./qr-actions.js";
@@ -6382,25 +6382,14 @@ async function createAccountFromRelayInvite(host, token) {
   }
 }
 
-// Resume a one-tap PWA invite after the worker reload. No nickname, relay,
-// proxy or confirmation screen: opening the private link was the user's tap.
-// Keep the pending invite until the account exists so a failed probe or
-// signup runs again on the next load.
-// The browser "already has an account" when the current profile is
-// configured, or when another profile in this browser is (then switch to it).
-async function pwaBrowserAccount() {
-  if (state.account?.configured) return true;
-  if (!core.getAllAccounts) return false;
-  let accounts = [];
-  try { accounts = await core.getAllAccounts(); } catch { return false; }
-  const other = accounts.find(a => a.configured);
-  if (!other) return false;
-  if (core.switchAccount && !other.isCurrent) {
-    await core.switchAccount(other.id);
-    state.account = await core.getAccount();
-    await accountRefreshPromise;
-  }
-  return !!state.account?.configured;
+// Resume a one-tap PWA invite after the worker reload. v2 links create a
+// profile without a nickname/relay screen; v3 group links on a browser that
+// already has a profile always ask explicitly which profile joins before
+// secure_join (see confirmPwaGroupJoin). Keep the pending invite until the
+// user confirms or dismisses, or account exists so a failed signup retries.
+async function pwaConfiguredAccounts() {
+  if (!core.getAllAccounts) return [];
+  try { return await core.getAllAccounts(); } catch { return []; }
 }
 
 async function createPwaProfile(pending) {
@@ -6519,7 +6508,7 @@ async function firstUseGroupInvite(pending) {
 }
 
 // The pending group invite stays in sessionStorage, so after the restore
-// reloads the page, finishPwaOnboarding joins the group with that profile.
+// reloads the page, finishPwaOnboarding asks to confirm joining with it.
 async function restoreBackupForPwaGroup() {
   if (!core.importBackup) { toast(t("Restore is not available on this backend")); return; }
   const invoke = tauriInvoke();
@@ -6572,18 +6561,74 @@ async function secondDeviceForPwaGroup(pending) {
   if (!started) core.removeEventListener("imex-progress", onProg);
 }
 
+// Existing-profile group join (#796 / v3): secure_join exposes the joining
+// profile's address and key to group members, so always show a confirmation
+// modal naming the group and every configured profile by address before
+// secure_join. Never silently switch to another configured account: account
+// switch happens only when the user explicitly picks that account's button.
+// Dismiss or "Not now" clears the invite without joining.
+async function confirmPwaGroupJoin(pending, allAccounts) {
+  const eligible = configuredPwaJoinAccounts(allAccounts);
+  if (!eligible.length) {
+    clearPendingOnboarding();
+    splashSession?.showActions();
+    return false;
+  }
+  const choice = await pwaChoiceModal(
+    "Join a group",
+    pwaGroupText(pending, t("Pick which profile joins the group. Your address and key are shared with the group during joining.")),
+    [
+      ...eligible.map((a, i) => ({
+        id: "join:" + a.id,
+        label: a.addr ? t("Join as {addr}", { addr: a.addr }) : t("Join"),
+        primary: i === 0,
+      })),
+      { id: "later", label: t("Not now") },
+    ],
+  );
+  const accountId = parsePwaJoinAccountChoice(choice, allAccounts);
+  if (!accountId) {
+    clearPendingOnboarding();
+    splashSession?.showActions();
+    return false;
+  }
+  const target = eligible.find(a => a.id === accountId);
+  if (!target) {
+    splashSession?.showActions();
+    return false;
+  }
+  splashSession?.hide();
+  if (!target.isCurrent) {
+    if (!core.switchAccount) {
+      errToast(t("Could not switch to the selected account"), 6000);
+      splashSession?.showActions();
+      return false;
+    }
+    await core.switchAccount(accountId);
+    state.account = await core.getAccount();
+    await accountRefreshPromise;
+  }
+  const after = configuredPwaJoinAccounts(await pwaConfiguredAccounts());
+  if (!after.some(a => a.id === accountId && a.isCurrent)) {
+    errToast(t("Could not switch to the selected account"), 6000);
+    splashSession?.showActions();
+    return false;
+  }
+  // joinPwaGroup clears the pending invite once secure_join accepts it and
+  // checks accountIsCurrent(epoch) across its awaits.
+  return joinPwaGroup(pending);
+}
+
 async function finishPwaOnboarding() {
   const pending = readPendingOnboarding();
   if (!pending) return false;
   if (!pwaOnboardingBoot.registry) throw new Error(pwaOnboardingBoot.error || t("PWA onboarding is unavailable"));
-  const configured = await pwaBrowserAccount();
+  const accounts = await pwaConfiguredAccounts();
+  const configured = !!state.account?.configured || accounts.some(a => a?.configured);
   const plan = planPwaOnboarding({ configured, group: pending.group });
   if (plan === "join") {
     // Never create another profile for a browser that already has one.
-    // joinPwaGroup clears the pending invite once secure_join accepts it.
-    splashSession?.hide();
-    await joinPwaGroup(pending);
-    return true;
+    return confirmPwaGroupJoin(pending, accounts);
   }
   if (plan === "already-configured") {
     clearPendingOnboarding();
